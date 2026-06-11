@@ -49,8 +49,9 @@ struct TranscribeAction {
     post_process: bool,
 }
 
-/// Field name for structured output JSON schema
+/// Field names for the structured output JSON schema
 const TRANSCRIPTION_FIELD: &str = "transcription";
+const IS_EMPTY_FIELD: &str = "is_empty";
 
 /// Strip invisible Unicode characters that some LLMs may insert
 fn strip_invisible_chars(s: &str) -> String {
@@ -191,16 +192,22 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
             }
         }
 
-        // Define JSON schema for transcription output
+        // Define JSON schema for transcription output.
+        // `is_empty` lets the model explicitly signal "nothing to return" (silence,
+        // no real speech, or filler only) instead of guessing/hallucinating text.
         let json_schema = serde_json::json!({
             "type": "object",
             "properties": {
+                (IS_EMPTY_FIELD): {
+                    "type": "boolean",
+                    "description": "Set to true when the transcript contains no real speech to clean (empty, silence, or only filler/noise). When true, leave \"transcription\" as an empty string and output nothing."
+                },
                 (TRANSCRIPTION_FIELD): {
                     "type": "string",
-                    "description": "The cleaned and processed transcription text"
+                    "description": "The cleaned and processed transcription text. Must be an empty string when is_empty is true."
                 }
             },
-            "required": [TRANSCRIPTION_FIELD],
+            "required": [IS_EMPTY_FIELD, TRANSCRIPTION_FIELD],
             "additionalProperties": false
         });
 
@@ -217,9 +224,23 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         .await
         {
             Ok(Some(content)) => {
-                // Parse the JSON response to extract the transcription field
+                // Parse the JSON response (is_empty + transcription fields)
                 match serde_json::from_str::<serde_json::Value>(&content) {
                     Ok(json) => {
+                        // Model signaled there is nothing to return (silence / no speech /
+                        // filler only). Return an empty string so the downstream paste step
+                        // is skipped entirely and nothing is typed.
+                        if json
+                            .get(IS_EMPTY_FIELD)
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                        {
+                            debug!(
+                                "Structured output reported nothing to return for provider '{}'",
+                                provider.id
+                            );
+                            return Some(String::new());
+                        }
                         if let Some(transcription_value) =
                             json.get(TRANSCRIPTION_FIELD).and_then(|t| t.as_str())
                         {
