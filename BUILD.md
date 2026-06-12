@@ -39,6 +39,8 @@ ORT_LIB_LOCATION=$(brew --prefix onnxruntime)/lib ORT_PREFER_DYNAMIC_LINK=1 bun 
 - Or Visual Studio Build Tools 2019/2022
 - **Vulkan SDK** (required for the GPU-accelerated Whisper backend). Download from the [LunarG Vulkan SDK page](https://vulkan.lunarg.com/sdk/home#windows) — built and tested with **1.4.350.0** ([direct installer](https://sdk.lunarg.com/sdk/download/1.4.350.0/windows/vulkansdk-windows-X64-1.4.350.0.exe)). After installing, confirm the `VULKAN_SDK` environment variable is set to the install directory (the installer sets it by default).
 
+> **This fork (Windows):** whisper.cpp's Vulkan shader generator nests build paths past Windows' 260-char `MAX_PATH` limit. The [`scripts/build.ps1`](scripts/build.ps1) helper works around it by mapping a short `H:` drive to the build output and pointing Cargo there — use `scripts\build.ps1 dev` / `scripts\build.ps1 build` instead of calling `tauri` directly. See [`LOCAL_BUILD_NOTES.md`](LOCAL_BUILD_NOTES.md) for the full local setup (toolchain env vars, the streaming-model backup, and why the model isn't bundled).
+
 #### Linux
 
 - Build essentials
@@ -50,18 +52,26 @@ ORT_LIB_LOCATION=$(brew --prefix onnxruntime)/lib ORT_PREFER_DYNAMIC_LINK=1 bun 
   sudo apt update
   sudo apt install build-essential libasound2-dev pkg-config libssl-dev libvulkan-dev vulkan-tools glslc libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgtk-layer-shell0 libgtk-layer-shell-dev patchelf cmake
 
-  # Fedora/RHEL
-  sudo dnf groupinstall "Development Tools"
-  sudo dnf install alsa-lib-devel pkgconf openssl-devel vulkan-devel \
+  # Fedora/RHEL  (Fedora 41+ uses dnf5: `dnf group install development-tools`)
+  sudo dnf install @development-tools
+  sudo dnf install alsa-lib-devel pkgconf openssl-devel \
+    vulkan-devel vulkan-loader-devel glslc mesa-vulkan-drivers \
     gtk3-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel \
     gtk-layer-shell gtk-layer-shell-devel \
-    cmake
+    clang cmake patchelf
 
   # Arch Linux
   sudo pacman -S base-devel alsa-lib pkgconf openssl vulkan-devel \
     gtk3 webkit2gtk-4.1 libappindicator-gtk3 librsvg gtk-layer-shell \
-    cmake
+    clang cmake shaderc
   ```
+
+  > **Why the less-obvious deps:** `clang` provides `libclang`, which `whisper-rs`'s
+  > build (bindgen) requires; `glslc`/`shaderc` is needed by whisper.cpp's Vulkan
+  > shader generator; the Vulkan **driver** (`mesa-vulkan-drivers`, or your GPU
+  > vendor's package) provides GPU acceleration at runtime. On Wayland (Fedora's
+  > default) the recording overlay uses `gtk-layer-shell`; if it misbehaves, launch
+  > with `HANDY_NO_GTK_LAYER_SHELL=1`.
 
 ## Setup Instructions
 
@@ -71,6 +81,11 @@ ORT_LIB_LOCATION=$(brew --prefix onnxruntime)/lib ORT_PREFER_DYNAMIC_LINK=1 bun 
 git clone git@github.com:cjpais/Handy.git
 cd Handy
 ```
+
+> **This fork:** the streaming model is checked in under `model-backup/` via Git LFS
+> (~2.4 GB) purely as a backup — it is **not** needed to build or run (the app
+> downloads the model at runtime). To avoid pulling it, clone with
+> `GIT_LFS_SKIP_SMUDGE=1 git clone <url>` (you'll get small LFS pointer files instead).
 
 ### 2. Install Dependencies
 
