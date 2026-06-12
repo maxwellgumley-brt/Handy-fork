@@ -60,6 +60,26 @@
   animation: transcribing-pulse 1.5s infinite ease-in-out;
 }
 
+/* Live (streaming) partial transcript shown while recording. Clamps to the last
+   couple of lines so the newest words stay visible in the small overlay. */
+.partial-transcript {
+  color: white;
+  font-size: 12px;
+  line-height: 1.3;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  max-height: 32px;
+  max-width: 320px;
+  overflow: hidden;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  word-break: break-word;
+  direction: ltr;
+}
+
 @keyframes transcribing-pulse {
   0%,
   100% {

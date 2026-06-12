@@ -479,6 +479,17 @@ impl ShortcutAction for TranscribeAction {
         }
 
         if recording_error.is_none() {
+            // If the streaming model is loaded, start a live streaming session so a
+            // partial transcript appears while recording. Degrades gracefully to the
+            // normal batch path when the model isn't a streaming model (or not yet
+            // loaded) — streaming_handle() returns None.
+            if let Some(handle) = tm.streaming_handle() {
+                if let Some(session) =
+                    app.try_state::<crate::managers::streaming::StreamingSession>()
+                {
+                    session.start(handle);
+                }
+            }
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
         } else {
@@ -564,9 +575,18 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
-                    // Transcribe concurrently with WAV save
+                    // Transcribe concurrently with WAV save. If a live streaming
+                    // session was running, its accumulated transcript is the result
+                    // (the streaming model already produced it incrementally);
+                    // otherwise transcribe the buffer with the batch engine.
                     let transcription_time = Instant::now();
-                    let transcription_result = tm.transcribe(samples);
+                    let streamed = ah
+                        .try_state::<crate::managers::streaming::StreamingSession>()
+                        .and_then(|s| s.finish());
+                    let transcription_result = match streamed {
+                        Some(text) => Ok(text),
+                        None => tm.transcribe(samples),
+                    };
 
                     // Await WAV save and verify
                     let wav_saved = match wav_handle.await {

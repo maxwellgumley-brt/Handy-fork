@@ -41,6 +41,9 @@ pub struct AudioRecorder {
     /// Consecutive 30 ms silent frames before auto-stop fires. 0 = disabled.
     /// Shared so it can be reconfigured per recording without rebuilding the worker.
     auto_stop_silence_frames: Arc<AtomicUsize>,
+    /// Invoked with each resampled 16 kHz mono frame during recording (for live
+    /// streaming transcription). The callback decides whether to act.
+    partial_audio_cb: Option<Arc<dyn Fn(&[f32]) + Send + Sync + 'static>>,
 }
 
 impl AudioRecorder {
@@ -53,6 +56,7 @@ impl AudioRecorder {
             level_cb: None,
             auto_stop_cb: None,
             auto_stop_silence_frames: Arc::new(AtomicUsize::new(0)),
+            partial_audio_cb: None,
         })
     }
 
@@ -84,6 +88,14 @@ impl AudioRecorder {
             .store(frames, Ordering::Relaxed);
     }
 
+    pub fn with_partial_audio_callback<F>(mut self, cb: F) -> Self
+    where
+        F: Fn(&[f32]) + Send + Sync + 'static,
+    {
+        self.partial_audio_cb = Some(Arc::new(cb));
+        self
+    }
+
     pub fn open(&mut self, device: Option<Device>) -> Result<(), Box<dyn std::error::Error>> {
         if self.worker_handle.is_some() {
             return Ok(()); // already open
@@ -107,6 +119,7 @@ impl AudioRecorder {
         let level_cb = self.level_cb.clone();
         let auto_stop_cb = self.auto_stop_cb.clone();
         let auto_stop_silence_frames = self.auto_stop_silence_frames.clone();
+        let partial_audio_cb = self.partial_audio_cb.clone();
 
         let worker = std::thread::spawn(move || {
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -192,6 +205,7 @@ impl AudioRecorder {
                         stop_flag,
                         auto_stop_cb,
                         auto_stop_silence_frames,
+                        partial_audio_cb,
                     );
                     drop(stream);
                 }
@@ -435,6 +449,7 @@ fn run_consumer(
     stop_flag: Arc<AtomicBool>,
     auto_stop_cb: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
     auto_stop_silence_frames: Arc<AtomicUsize>,
+    partial_audio_cb: Option<Arc<dyn Fn(&[f32]) + Send + Sync + 'static>>,
 ) {
     let mut frame_resampler = FrameResampler::new(
         in_sample_rate as usize,
@@ -520,6 +535,13 @@ fn run_consumer(
         // ---------- existing pipeline (+ live silence detection) --------- //
         let threshold = auto_stop_silence_frames.load(Ordering::Relaxed);
         frame_resampler.push(&raw, &mut |frame: &[f32]| {
+            // Forward live 16 kHz frames for streaming transcription (callback
+            // no-ops unless a streaming session is active).
+            if recording {
+                if let Some(cb) = &partial_audio_cb {
+                    cb(frame);
+                }
+            }
             let is_speech = handle_frame(frame, recording, &vad, &mut processed_samples);
             if recording && threshold > 0 && !auto_stopped {
                 if is_speech {

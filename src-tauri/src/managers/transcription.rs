@@ -180,6 +180,16 @@ impl TranscriptionManager {
         engine.is_some()
     }
 
+    /// If the currently-loaded engine is the streaming Parakeet model, return a
+    /// clone of its shared session handle so a live streaming session can spawn
+    /// its own decode stream. Returns None for any other (or no) loaded engine.
+    pub fn streaming_handle(&self) -> Option<parakeet_rs::NemotronHandle> {
+        match self.lock_engine().as_ref() {
+            Some(LoadedEngine::ParakeetStreaming(s)) => Some(s.handle()),
+            _ => None,
+        }
+    }
+
     /// Atomically check whether a model load is in progress and, if not, mark
     /// one as starting. Returns a [`LoadingGuard`] whose [`Drop`] impl will
     /// clear the flag and wake waiters. Returns `None` if a load is already in
@@ -314,8 +324,10 @@ impl TranscriptionManager {
             }
             EngineType::ParakeetStreaming => {
                 let engine = StreamingTranscriber::load(&model_path).map_err(|e| {
-                    let error_msg =
-                        format!("Failed to load streaming parakeet model {}: {}", model_id, e);
+                    let error_msg = format!(
+                        "Failed to load streaming parakeet model {}: {}",
+                        model_id, e
+                    );
                     emit_loading_failed(&error_msg);
                     anyhow::anyhow!(error_msg)
                 })?;

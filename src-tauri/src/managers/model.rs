@@ -312,7 +312,7 @@ impl ModelManager {
                     "English only. Shows text live as you speak. Large (~2.4 GB) download."
                         .to_string(),
                 filename: "nemotron-streaming-en-0.6b".to_string(), // Directory name
-                url: None,                                          // multi-file; see multi_file_model
+                url: None, // multi-file; see multi_file_model
                 sha256: None,
                 size_mb: 2350,
                 is_downloaded: false,
@@ -1209,7 +1209,9 @@ impl ModelManager {
 
         // Models distributed as separate files (HuggingFace) take a different path.
         if let Some(files) = multi_file_model(model_id) {
-            return self.download_model_files(model_id, &model_info, files).await;
+            return self
+                .download_model_files(model_id, &model_info, files)
+                .await;
         }
 
         let url = model_info

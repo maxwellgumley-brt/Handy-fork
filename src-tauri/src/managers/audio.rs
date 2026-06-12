@@ -154,6 +154,20 @@ fn create_audio_recorder(
                     coordinator.notify_auto_stop(&binding_id);
                 }
             }
+        })
+        .with_partial_audio_callback({
+            // Forward live 16 kHz frames to the streaming session (no-op unless a
+            // live streaming transcription is in progress).
+            let app_handle = app_handle.clone();
+            move |frame: &[f32]| {
+                if let Some(session) =
+                    app_handle.try_state::<crate::managers::streaming::StreamingSession>()
+                {
+                    if session.is_active() {
+                        session.feed(frame.to_vec());
+                    }
+                }
+            }
         });
 
     Ok(recorder)

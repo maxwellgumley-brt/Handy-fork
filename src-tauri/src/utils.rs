@@ -25,6 +25,11 @@ pub fn cancel_current_operation(app: &AppHandle) {
     let recording_was_active = audio_manager.is_recording();
     audio_manager.cancel_recording();
 
+    // Tear down any live streaming session, discarding its partial transcript.
+    if let Some(session) = app.try_state::<crate::managers::streaming::StreamingSession>() {
+        let _ = session.finish();
+    }
+
     // Update tray icon and hide overlay
     change_tray_icon(app, crate::tray::TrayIconState::Idle);
     hide_recording_overlay(app);

@@ -8,17 +8,27 @@
 //! recording reuses it and just calls `reset()` to clear per-utterance state.
 
 use anyhow::{anyhow, Result};
+use log::warn;
 use parakeet_rs::{ExecutionConfig, Nemotron, NemotronHandle};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 /// 560 ms of 16 kHz audio — the natural chunk the Nemotron streaming model
 /// consumes. Used to flush trailing audio on finish.
 pub const STREAM_CHUNK_SAMPLES: usize = 8960;
 
+/// Event name carrying the running partial transcript to the frontend overlay.
+pub const PARTIAL_EVENT: &str = "transcription-partial";
+
 /// A loaded streaming Parakeet model plus a single decode stream.
 pub struct StreamingTranscriber {
-    // Kept so the shared ONNX session stays alive for the stream below.
-    _handle: NemotronHandle,
+    /// Shared, ref-counted ONNX session. Cloned to spawn live streams.
+    handle: NemotronHandle,
     stream: Nemotron,
 }
 
@@ -29,34 +39,13 @@ impl StreamingTranscriber {
         let handle = NemotronHandle::load(model_dir, exec_config())
             .map_err(|e| anyhow!("failed to load streaming Nemotron model: {e}"))?;
         let stream = Nemotron::from_shared(&handle);
-        Ok(Self {
-            _handle: handle,
-            stream,
-        })
+        Ok(Self { handle, stream })
     }
 
-    /// Begin a fresh utterance, clearing all streaming state.
-    pub fn begin_utterance(&mut self) {
-        self.stream.reset();
-    }
-
-    /// Feed a chunk of 16 kHz mono audio. Returns any newly-decoded text
-    /// (empty when the model hasn't committed new words yet). The model
-    /// buffers internally, so chunk size does not need to be exact.
-    pub fn push_audio(&mut self, audio: &[f32]) -> Result<String> {
-        self.stream
-            .transcribe_chunk(audio)
-            .map_err(|e| anyhow!("streaming transcribe_chunk failed: {e}"))
-    }
-
-    /// Flush trailing buffered audio and return the full final transcript.
-    pub fn finish(&mut self) -> Result<String> {
-        // A few silent chunks push the last words out of the model's buffer.
-        let pad = vec![0.0f32; STREAM_CHUNK_SAMPLES];
-        for _ in 0..3 {
-            let _ = self.stream.transcribe_chunk(&pad);
-        }
-        Ok(self.stream.get_transcript())
+    /// Clone the shared session handle so a live session can spawn its own
+    /// independent decode stream without reloading the model.
+    pub fn handle(&self) -> NemotronHandle {
+        self.handle.clone()
     }
 
     /// Batch-transcribe a complete clip (used when the streaming model is the
@@ -82,5 +71,107 @@ fn exec_config() -> Option<ExecutionConfig> {
     #[cfg(not(target_os = "windows"))]
     {
         None
+    }
+}
+
+enum StreamCmd {
+    Audio(Vec<f32>),
+    Finish(Sender<String>),
+}
+
+/// A live streaming-transcription session. Spawns a worker thread that owns an
+/// independent decode stream (sharing the loaded ONNX session via the handle),
+/// runs inference off the audio thread, and emits `PARTIAL_EVENT` with the
+/// running transcript as words are committed. Managed as Tauri state.
+pub struct StreamingSession {
+    app: AppHandle,
+    active: Arc<AtomicBool>,
+    tx: Mutex<Option<Sender<StreamCmd>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl StreamingSession {
+    pub fn new(app: AppHandle) -> Self {
+        Self {
+            app,
+            active: Arc::new(AtomicBool::new(false)),
+            tx: Mutex::new(None),
+            worker: Mutex::new(None),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    /// Start a live session, spawning a decode stream from the shared handle.
+    pub fn start(&self, handle: NemotronHandle) {
+        self.stop_worker();
+        let (tx, rx) = mpsc::channel::<StreamCmd>();
+        let app = self.app.clone();
+        self.active.store(true, Ordering::Relaxed);
+
+        let worker = std::thread::spawn(move || {
+            let mut stream = Nemotron::from_shared(&handle);
+            stream.reset();
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    StreamCmd::Audio(samples) => match stream.transcribe_chunk(&samples) {
+                        Ok(new_text) if !new_text.is_empty() => {
+                            let _ = app.emit(PARTIAL_EVENT, stream.get_transcript());
+                        }
+                        Ok(_) => {}
+                        Err(e) => warn!("streaming chunk error: {e}"),
+                    },
+                    StreamCmd::Finish(reply) => {
+                        let pad = vec![0.0f32; STREAM_CHUNK_SAMPLES];
+                        for _ in 0..3 {
+                            let _ = stream.transcribe_chunk(&pad);
+                        }
+                        let _ = reply.send(stream.get_transcript());
+                        break;
+                    }
+                }
+            }
+        });
+
+        *self.tx.lock().unwrap() = Some(tx);
+        *self.worker.lock().unwrap() = Some(worker);
+    }
+
+    /// Feed 16 kHz mono audio to the live stream. No-op when inactive.
+    pub fn feed(&self, samples: Vec<f32>) {
+        if !self.is_active() {
+            return;
+        }
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(StreamCmd::Audio(samples));
+        }
+    }
+
+    /// Finish the session and return the final transcript (waits for the worker
+    /// to flush). Returns None if no session was active.
+    pub fn finish(&self) -> Option<String> {
+        if !self.active.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        let tx = self.tx.lock().unwrap().take();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if let Some(tx) = tx {
+            let _ = tx.send(StreamCmd::Finish(reply_tx));
+        }
+        let text = reply_rx.recv_timeout(Duration::from_secs(10)).ok();
+        if let Some(w) = self.worker.lock().unwrap().take() {
+            let _ = w.join();
+        }
+        text
+    }
+
+    fn stop_worker(&self) {
+        self.active.store(false, Ordering::Relaxed);
+        *self.tx.lock().unwrap() = None; // drop sender → worker loop ends
+        if let Some(w) = self.worker.lock().unwrap().take() {
+            let _ = w.join();
+        }
     }
 }
