@@ -19,22 +19,19 @@ export const GeneralSettings: React.FC = () => {
 
   const bindings = settings?.bindings ?? {};
   const isBound = (id: string) => !!bindings[id]?.current_binding?.trim();
-  // Cancel is only useful when a non-push-to-talk binding is in use (PTT cancels
-  // by releasing the key). Hidden on Linux due to dynamic-shortcut instability.
-  const postProcessNonPtt =
-    isBound("transcribe_with_post_process") &&
-    bindings["transcribe_with_post_process"]?.mode !== "push_to_talk";
+  // Cancel is useful whenever a transcribe hotkey is set — toggle and the
+  // auto-finish phase of push-to-talk both record hands-free, so there's no
+  // "release to stop". Hidden on Linux due to dynamic-shortcut instability.
   const needsCancel =
+    isBound("transcribe") ||
     isBound("transcribe_toggle") ||
-    isBound("transcribe_auto_stop") ||
-    postProcessNonPtt;
+    isBound("transcribe_with_post_process");
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.general.title")}>
         <ShortcutInput shortcutId="transcribe" grouped={true} />
         <ShortcutInput shortcutId="transcribe_toggle" grouped={true} />
-        <ShortcutInput shortcutId="transcribe_auto_stop" grouped={true} />
         <AutoStopSilence descriptionMode="tooltip" grouped={true} />
         {!isLinux && needsCancel && (
           <ShortcutInput shortcutId="cancel" grouped={true} />

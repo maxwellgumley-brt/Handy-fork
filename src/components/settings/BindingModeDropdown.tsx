@@ -32,10 +32,6 @@ export const BindingModeDropdown: React.FC<BindingModeDropdownProps> = ({
       value: "toggle" as RecordingMode,
       label: t("settings.general.recordingMode.options.toggle"),
     },
-    {
-      value: "auto_stop" as RecordingMode,
-      label: t("settings.general.recordingMode.options.auto_stop"),
-    },
   ];
 
   const currentValue: RecordingMode =

@@ -168,16 +168,12 @@
         "pressKeys": "Press keys...",
         "bindings": {
           "transcribe": {
-            "name": "Push-to-talk",
-            "description": "Hold to record, release to stop."
+            "name": "Push-to-talk / auto-finish",
+            "description": "Hold to talk (release stops); tap to keep recording until you stop speaking."
           },
           "transcribe_toggle": {
             "name": "Toggle",
             "description": "Press to start recording, press again to stop."
-          },
-          "transcribe_auto_stop": {
-            "name": "Auto-stop on silence",
-            "description": "Press to start; recording stops automatically after you stop speaking."
           },
           "cancel": {
             "name": "Cancel Shortcut",
@@ -204,16 +200,15 @@
       },
       "recordingMode": {
         "label": "Recording mode",
-        "description": "How this hotkey records: hold to talk, press to toggle, or auto-stop after silence.",
+        "description": "How this hotkey records: push-to-talk (hold to talk, or tap for hands-free until silence) or toggle (press to start/stop).",
         "options": {
-          "push_to_talk": "Push-to-talk",
-          "toggle": "Toggle",
-          "auto_stop": "Auto-stop on silence"
+          "push_to_talk": "Push-to-talk / auto-finish",
+          "toggle": "Toggle"
         }
       },
       "autoStopSilence": {
-        "label": "Auto-stop silence",
-        "description": "How long to wait after you stop speaking before auto-stop ends the recording."
+        "label": "Auto-finish silence",
+        "description": "In push-to-talk, a quick tap records hands-free until this much silence passes after you stop speaking."
       }
     },
     "models": {

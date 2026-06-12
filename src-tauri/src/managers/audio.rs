@@ -1,6 +1,6 @@
 use crate::audio_toolkit::{list_input_devices, vad::SmoothedVad, AudioRecorder, SileroVad};
 use crate::helpers::clamshell;
-use crate::settings::{get_settings, AppSettings, RecordingMode};
+use crate::settings::{get_settings, AppSettings};
 use crate::utils;
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -431,18 +431,11 @@ impl AudioRecordingManager {
                 }
             }
 
-            // Configure auto-stop for this recording based on the fired binding's
-            // mode. 30 ms per frame; 0 disables (PTT/Toggle, or secs <= 0).
-            let settings = get_settings(&self.app_handle);
-            let frames = match settings.bindings.get(binding_id).map(|b| b.mode) {
-                Some(RecordingMode::AutoStop) if settings.auto_stop_silence_secs > 0.0 => {
-                    (f64::from(settings.auto_stop_silence_secs) * 1000.0 / 30.0).ceil() as usize
-                }
-                _ => 0,
-            };
-
+            // Start with auto-stop disabled. Push-to-talk arms it later via
+            // enable_auto_finish() only when the press was a quick tap; toggle
+            // never auto-stops.
             if let Some(rec) = self.recorder.lock().unwrap().as_ref() {
-                rec.set_auto_stop_silence_frames(frames);
+                rec.set_auto_stop_silence_frames(0);
                 if rec.start().is_ok() {
                     *self.is_recording.lock().unwrap() = true;
                     *state = RecordingState::Recording {
@@ -538,6 +531,20 @@ impl AudioRecordingManager {
         match &*self.state.lock().unwrap() {
             RecordingState::Recording { binding_id } => Some(binding_id.clone()),
             RecordingState::Idle => None,
+        }
+    }
+
+    /// Arm silence auto-finish on the in-progress recording: the recorder stops
+    /// itself after `auto_stop_silence_secs` of silence (following speech).
+    /// Called when a push-to-talk press turns out to be a quick tap.
+    pub fn enable_auto_finish(&self) {
+        let secs = get_settings(&self.app_handle).auto_stop_silence_secs;
+        if secs <= 0.0 {
+            return;
+        }
+        let frames = (f64::from(secs) * 1000.0 / 30.0).ceil() as usize;
+        if let Some(rec) = self.recorder.lock().unwrap().as_ref() {
+            rec.set_auto_stop_silence_frames(frames);
         }
     }
 

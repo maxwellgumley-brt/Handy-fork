@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const DEBOUNCE: Duration = Duration::from_millis(30);
+/// Push-to-talk press shorter than this is treated as a "tap" → hands-free
+/// auto-finish (record until silence). Longer is classic hold-to-talk.
+const QUICK_TAP_MAX: Duration = Duration::from_secs(1);
 
 /// Commands processed sequentially by the coordinator thread.
 enum Command {
@@ -57,6 +60,9 @@ impl TranscriptionCoordinator {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut stage = Stage::Idle;
                 let mut last_press: Option<Instant> = None;
+                // Combined push-to-talk / auto-finish state (PushToTalk mode):
+                let mut press_start: Option<Instant> = None; // when the current PTT press began
+                let mut auto_finish = false; // true once a quick tap armed silence-stop
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
@@ -78,18 +84,58 @@ impl TranscriptionCoordinator {
                             }
 
                             match mode {
-                                RecordingMode::PushToTalk => {
-                                    if is_pressed && matches!(stage, Stage::Idle) {
-                                        start(&app, &mut stage, &binding_id, &hotkey_string);
-                                    } else if !is_pressed
-                                        && matches!(&stage, Stage::Recording(id) if id == &binding_id)
+                                // Combined push-to-talk / auto-finish.
+                                // - press starts recording
+                                // - release after >= QUICK_TAP_MAX: stop (classic PTT)
+                                // - release before QUICK_TAP_MAX (a tap): keep recording and
+                                //   arm silence auto-finish; a later press stops immediately
+                                // AutoStop is a retired alias that behaves the same.
+                                RecordingMode::PushToTalk | RecordingMode::AutoStop => {
+                                    if is_pressed {
+                                        match &stage {
+                                            Stage::Idle => {
+                                                start(
+                                                    &app,
+                                                    &mut stage,
+                                                    &binding_id,
+                                                    &hotkey_string,
+                                                );
+                                                if matches!(stage, Stage::Recording(_)) {
+                                                    press_start = Some(Instant::now());
+                                                    auto_finish = false;
+                                                }
+                                            }
+                                            // Press during the auto-finish wait => stop now.
+                                            Stage::Recording(id)
+                                                if id == &binding_id && auto_finish =>
+                                            {
+                                                stop(&app, &mut stage, &binding_id, &hotkey_string);
+                                                auto_finish = false;
+                                                press_start = None;
+                                            }
+                                            _ => {}
+                                        }
+                                    } else if matches!(&stage, Stage::Recording(id) if id == &binding_id)
+                                        && !auto_finish
                                     {
-                                        stop(&app, &mut stage, &binding_id, &hotkey_string);
+                                        let held = press_start
+                                            .map(|t| t.elapsed())
+                                            .unwrap_or(QUICK_TAP_MAX);
+                                        if held >= QUICK_TAP_MAX {
+                                            // Held: classic push-to-talk, stop on release.
+                                            stop(&app, &mut stage, &binding_id, &hotkey_string);
+                                            press_start = None;
+                                        } else {
+                                            // Tap: go hands-free, finish on silence.
+                                            enable_auto_finish(&app);
+                                            auto_finish = true;
+                                            debug!(
+                                                "Quick tap on '{binding_id}': auto-finish armed"
+                                            );
+                                        }
                                     }
                                 }
-                                // Toggle and AutoStop have identical press semantics; AutoStop
-                                // additionally stops itself via Command::AutoStop.
-                                RecordingMode::Toggle | RecordingMode::AutoStop => {
+                                RecordingMode::Toggle => {
                                     if is_pressed {
                                         match &stage {
                                             Stage::Idle => {
@@ -125,6 +171,8 @@ impl TranscriptionCoordinator {
                             } else {
                                 debug!("Ignoring stale auto-stop for '{binding_id}'");
                             }
+                            auto_finish = false;
+                            press_start = None;
                         }
                         Command::Cancel {
                             recording_was_active,
@@ -135,9 +183,13 @@ impl TranscriptionCoordinator {
                             {
                                 stage = Stage::Idle;
                             }
+                            auto_finish = false;
+                            press_start = None;
                         }
                         Command::ProcessingFinished => {
                             stage = Stage::Idle;
+                            auto_finish = false;
+                            press_start = None;
                         }
                     }
                 }
@@ -230,4 +282,13 @@ fn stop(app: &AppHandle, stage: &mut Stage, binding_id: &str, hotkey_string: &st
     };
     action.stop(app, binding_id, hotkey_string);
     *stage = Stage::Processing;
+}
+
+/// Arm silence-based auto-finish on the in-progress recording (used when a
+/// push-to-talk press was a quick tap). The recorder's VAD then posts an
+/// auto-stop once the configured silence gap elapses after speech.
+fn enable_auto_finish(app: &AppHandle) {
+    if let Some(rm) = app.try_state::<Arc<AudioRecordingManager>>() {
+        rm.enable_auto_finish();
+    }
 }

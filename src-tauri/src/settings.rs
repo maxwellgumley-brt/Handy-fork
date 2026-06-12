@@ -804,19 +804,35 @@ fn migrate_recording_modes(settings: &mut AppSettings) -> bool {
     true
 }
 
+/// Retire the standalone Auto-stop mode: its behavior is folded into the
+/// combined push-to-talk mode (tap = auto-finish). Drops the dedicated
+/// `transcribe_auto_stop` binding and maps any binding still set to AutoStop
+/// back to PushToTalk. Returns true if settings changed.
+fn retire_auto_stop(settings: &mut AppSettings) -> bool {
+    let mut changed = settings.bindings.remove("transcribe_auto_stop").is_some();
+    for binding in settings.bindings.values_mut() {
+        if binding.mode == RecordingMode::AutoStop {
+            binding.mode = RecordingMode::PushToTalk;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub const SETTINGS_STORE_PATH: &str = "settings_store.json";
 
 pub fn get_default_settings() -> AppSettings {
     let mut bindings = HashMap::new();
-    // Push-to-talk slot: hold to record. Unbound by default, like the other mode
-    // slots — the user assigns whichever hotkey(s) they want. Keeps the historical
-    // "transcribe" id so existing users' binding migrates in place.
+    // Push-to-talk / auto-finish slot: hold to record (release stops), or tap
+    // (release < 1s) to go hands-free until silence. Unbound by default.
     bindings.insert(
         "transcribe".to_string(),
         ShortcutBinding {
             id: "transcribe".to_string(),
-            name: "Push-to-talk".to_string(),
-            description: "Hold to record, release to stop.".to_string(),
+            name: "Push-to-talk / auto-finish".to_string(),
+            description:
+                "Hold to talk (release stops); tap to keep recording until you stop speaking."
+                    .to_string(),
             default_binding: "".to_string(),
             current_binding: "".to_string(),
             mode: RecordingMode::PushToTalk,
@@ -832,18 +848,6 @@ pub fn get_default_settings() -> AppSettings {
             default_binding: "".to_string(),
             current_binding: "".to_string(),
             mode: RecordingMode::Toggle,
-        },
-    );
-    // Auto-stop slot: press to start, stops after a gap of silence. Unbound by default.
-    bindings.insert(
-        "transcribe_auto_stop".to_string(),
-        ShortcutBinding {
-            id: "transcribe_auto_stop".to_string(),
-            name: "Auto-stop on silence".to_string(),
-            description: "Press to start; stops automatically after you stop speaking.".to_string(),
-            default_binding: "".to_string(),
-            current_binding: "".to_string(),
-            mode: RecordingMode::AutoStop,
         },
     );
     #[cfg(target_os = "windows")]
@@ -968,6 +972,9 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
             Ok(mut settings) => {
                 debug!("Found existing settings: {:?}", settings);
                 let mut updated = merge_default_bindings(&mut settings);
+                if retire_auto_stop(&mut settings) {
+                    updated = true;
+                }
                 if migrate_recording_modes(&mut settings) {
                     updated = true;
                 }
@@ -1029,6 +1036,10 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
         if migrate_recording_modes(&mut settings) {
             changed = true;
         }
+    }
+    // Cheap one-time cleanup: fold the retired Auto-stop mode into push-to-talk.
+    if retire_auto_stop(&mut settings) {
+        changed = true;
     }
     if changed {
         store.set("settings", serde_json::to_value(&settings).unwrap());
