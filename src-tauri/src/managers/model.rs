@@ -1195,6 +1195,10 @@ impl ModelManager {
         }
         self.cancel_flags.lock().unwrap().remove(model_id);
         self.update_download_status()?;
+        // Tell the frontend the download finished so it flips from "downloading"
+        // to "downloaded" (the single-file path emits this too).
+        let _ = self.app_handle.emit("model-download-complete", model_id);
+        info!("Multi-file model download complete: {}", model_id);
         Ok(())
     }
 
