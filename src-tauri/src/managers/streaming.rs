@@ -52,11 +52,11 @@ impl StreamingTranscriber {
     /// selected transcription model and there's no live session — the model
     /// still runs incrementally internally, we just want the final text).
     pub fn transcribe_full(&mut self, audio: &[f32]) -> Result<String> {
-        self.stream.reset();
+        // transcribe_audio resets internally and RETURNS the transcript directly
+        // — it does NOT populate get_transcript()'s accumulator — so return it.
         self.stream
             .transcribe_audio(audio)
-            .map_err(|e| anyhow!("streaming transcribe_audio failed: {e}"))?;
-        Ok(self.stream.get_transcript())
+            .map_err(|e| anyhow!("streaming transcribe_audio failed: {e}"))
     }
 }
 
