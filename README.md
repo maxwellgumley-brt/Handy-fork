@@ -49,6 +49,8 @@ The process is entirely local:
 
 For detailed build instructions including platform-specific requirements, see [BUILD.md](BUILD.md).
 
+> **Windows:** building the Vulkan-accelerated Whisper backend requires the Vulkan SDK. Download it from the [LunarG Vulkan SDK page](https://vulkan.lunarg.com/sdk/home#windows) — this project was built with **1.4.350.0** ([direct installer](https://sdk.lunarg.com/sdk/download/1.4.350.0/windows/vulkansdk-windows-X64-1.4.350.0.exe)). After installing, make sure the `VULKAN_SDK` environment variable points at the install directory.
+
 ## Integrations
 
 <a href="https://www.raycast.com/mattiacolombomc/handy" title="Install Handy Raycast Extension"><img src="https://www.raycast.com/mattiacolombomc/handy/install_button@2x.png?v=1.1" height="64" style="height: 64px;" alt="Install handy Raycast Extension" /></a>

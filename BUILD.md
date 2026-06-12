@@ -37,6 +37,7 @@ ORT_LIB_LOCATION=$(brew --prefix onnxruntime)/lib ORT_PREFER_DYNAMIC_LINK=1 bun 
 - Microsoft C++ Build Tools
 - Visual Studio 2019/2022 with C++ development tools
 - Or Visual Studio Build Tools 2019/2022
+- **Vulkan SDK** (required for the GPU-accelerated Whisper backend). Download from the [LunarG Vulkan SDK page](https://vulkan.lunarg.com/sdk/home#windows) — built and tested with **1.4.350.0** ([direct installer](https://sdk.lunarg.com/sdk/download/1.4.350.0/windows/vulkansdk-windows-X64-1.4.350.0.exe)). After installing, confirm the `VULKAN_SDK` environment variable is set to the install directory (the installer sets it by default).
 
 #### Linux
 
