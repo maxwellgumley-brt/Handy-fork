@@ -21,6 +21,8 @@ use tauri::{AppHandle, Emitter, Manager};
 pub enum EngineType {
     Whisper,
     Parakeet,
+    /// Cache-aware streaming Parakeet (parakeet-rs), supports live incremental decode.
+    ParakeetStreaming,
     Moonshine,
     MoonshineStreaming,
     SenseVoice,
@@ -58,6 +60,45 @@ pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: u64,
     pub percentage: f64,
+}
+
+/// One file of a model distributed as separate files (e.g. HuggingFace ONNX
+/// repos) rather than a single archive.
+struct ModelFile {
+    url: String,
+    name: String,
+    size: u64,
+}
+
+/// File list for multi-file model downloads, or `None` for normal single-URL
+/// models. The streaming Parakeet model ships as separate ONNX files on HF.
+fn multi_file_model(model_id: &str) -> Option<Vec<ModelFile>> {
+    const HF: &str = "https://huggingface.co/altunenes/parakeet-rs/resolve/main/nemotron-speech-streaming-en-0.6b";
+    match model_id {
+        "nemotron-streaming-en-0.6b" => Some(vec![
+            ModelFile {
+                url: format!("{HF}/encoder.onnx"),
+                name: "encoder.onnx".to_string(),
+                size: 42_159_995,
+            },
+            ModelFile {
+                url: format!("{HF}/encoder.onnx.data"),
+                name: "encoder.onnx.data".to_string(),
+                size: 2_436_567_040,
+            },
+            ModelFile {
+                url: format!("{HF}/decoder_joint.onnx"),
+                name: "decoder_joint.onnx".to_string(),
+                size: 35_779_240,
+            },
+            ModelFile {
+                url: format!("{HF}/tokenizer.model"),
+                name: "tokenizer.model".to_string(),
+                size: 251_056,
+            },
+        ]),
+        _ => None,
+    }
 }
 
 /// RAII guard that cleans up download state (`is_downloading` flag and cancel flag)
@@ -256,6 +297,35 @@ impl ModelManager {
                 is_recommended: false,
                 supported_languages: whisper_languages,
                 supports_language_selection: true,
+                is_custom: false,
+            },
+        );
+
+        // Streaming Parakeet (Nemotron cache-aware) — shows live partial text while
+        // you speak. Multi-file HuggingFace download (see `multi_file_model`).
+        available_models.insert(
+            "nemotron-streaming-en-0.6b".to_string(),
+            ModelInfo {
+                id: "nemotron-streaming-en-0.6b".to_string(),
+                name: "Parakeet Streaming (English)".to_string(),
+                description:
+                    "English only. Shows text live as you speak. Large (~2.4 GB) download."
+                        .to_string(),
+                filename: "nemotron-streaming-en-0.6b".to_string(), // Directory name
+                url: None,                                          // multi-file; see multi_file_model
+                sha256: None,
+                size_mb: 2350,
+                is_downloaded: false,
+                is_downloading: false,
+                partial_size: 0,
+                is_directory: true,
+                engine_type: EngineType::ParakeetStreaming,
+                accuracy_score: 0.78,
+                speed_score: 0.9,
+                supports_translation: false,
+                is_recommended: false,
+                supported_languages: vec!["en".to_string()],
+                supports_language_selection: false,
                 is_custom: false,
             },
         );
@@ -984,6 +1054,150 @@ impl ModelManager {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
+    /// Download a model distributed as separate files (e.g. HuggingFace ONNX).
+    /// Files stream into a temporary directory and are promoted atomically when
+    /// all are present, so the final model dir only exists once complete.
+    async fn download_model_files(
+        &self,
+        model_id: &str,
+        model_info: &ModelInfo,
+        files: Vec<ModelFile>,
+    ) -> Result<()> {
+        let final_dir = self.models_dir.join(&model_info.filename);
+        if final_dir.exists() {
+            self.update_download_status()?;
+            return Ok(());
+        }
+        let temp_dir = self
+            .models_dir
+            .join(format!("{}.downloading", &model_info.filename));
+        fs::create_dir_all(&temp_dir)?;
+
+        {
+            let mut models = self.available_models.lock().unwrap();
+            if let Some(m) = models.get_mut(model_id) {
+                m.is_downloading = true;
+            }
+        }
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.cancel_flags
+            .lock()
+            .unwrap()
+            .insert(model_id.to_string(), cancel_flag.clone());
+        // Guard resets is_downloading + cancel flag on any early return/error.
+        let mut cleanup = DownloadCleanup {
+            available_models: &self.available_models,
+            cancel_flags: &self.cancel_flags,
+            model_id: model_id.to_string(),
+            disarmed: false,
+        };
+
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        let mut completed: u64 = 0;
+        let client = reqwest::Client::new();
+        let throttle = Duration::from_millis(100);
+        let mut last_emit = Instant::now();
+
+        for f in &files {
+            let dest = temp_dir.join(&f.name);
+            // Skip files already fully downloaded (resume across restarts).
+            if dest.metadata().map(|m| m.len() == f.size).unwrap_or(false) {
+                completed += f.size;
+                continue;
+            }
+            let part = temp_dir.join(format!("{}.part", &f.name));
+            let mut resume_from = part.metadata().map(|m| m.len()).unwrap_or(0);
+
+            let mut request = client.get(&f.url);
+            if resume_from > 0 {
+                request = request.header("Range", format!("bytes={}-", resume_from));
+            }
+            let mut response = request.send().await?;
+            if resume_from > 0 && response.status() == reqwest::StatusCode::OK {
+                // Server ignored Range — restart this file fresh.
+                let _ = fs::remove_file(&part);
+                resume_from = 0;
+                response = client.get(&f.url).send().await?;
+            }
+            if !response.status().is_success()
+                && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            {
+                return Err(anyhow::anyhow!(
+                    "Failed to download {}: HTTP {}",
+                    f.name,
+                    response.status()
+                ));
+            }
+
+            let mut file = if resume_from > 0 {
+                std::fs::OpenOptions::new().append(true).open(&part)?
+            } else {
+                std::fs::File::create(&part)?
+            };
+            let mut file_downloaded = resume_from;
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(file);
+                    info!("Download cancelled for: {}", model_id);
+                    return Ok(()); // keep temp dir for resume
+                }
+                let chunk = chunk?;
+                file.write_all(&chunk)?;
+                file_downloaded += chunk.len() as u64;
+
+                if last_emit.elapsed() >= throttle {
+                    let downloaded = completed + file_downloaded;
+                    let _ = self.app_handle.emit(
+                        "model-download-progress",
+                        &DownloadProgress {
+                            model_id: model_id.to_string(),
+                            downloaded,
+                            total,
+                            percentage: if total > 0 {
+                                (downloaded as f64 / total as f64) * 100.0
+                            } else {
+                                0.0
+                            },
+                        },
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+            file.flush()?;
+            drop(file);
+            fs::rename(&part, &dest)?;
+            completed += f.size;
+        }
+
+        // Promote the completed temp dir to the final location atomically.
+        if final_dir.exists() {
+            fs::remove_dir_all(&final_dir)?;
+        }
+        fs::rename(&temp_dir, &final_dir)?;
+
+        let _ = self.app_handle.emit(
+            "model-download-progress",
+            &DownloadProgress {
+                model_id: model_id.to_string(),
+                downloaded: total,
+                total,
+                percentage: 100.0,
+            },
+        );
+
+        cleanup.disarmed = true;
+        {
+            let mut models = self.available_models.lock().unwrap();
+            if let Some(m) = models.get_mut(model_id) {
+                m.is_downloading = false;
+            }
+        }
+        self.cancel_flags.lock().unwrap().remove(model_id);
+        self.update_download_status()?;
+        Ok(())
+    }
+
     pub async fn download_model(&self, model_id: &str) -> Result<()> {
         let model_info = {
             let models = self.available_models.lock().unwrap();
@@ -992,6 +1206,11 @@ impl ModelManager {
 
         let model_info =
             model_info.ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+
+        // Models distributed as separate files (HuggingFace) take a different path.
+        if let Some(files) = multi_file_model(model_id) {
+            return self.download_model_files(model_id, &model_info, files).await;
+        }
 
         let url = model_info
             .url

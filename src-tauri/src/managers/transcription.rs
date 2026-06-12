@@ -1,6 +1,7 @@
 use crate::audio_toolkit::{apply_custom_words, filter_transcription_output};
 use crate::managers::audio::AudioRecordingManager;
 use crate::managers::model::{EngineType, ModelManager};
+use crate::managers::streaming::StreamingTranscriber;
 use crate::settings::{
     get_settings, ModelUnloadTimeout, OrtAcceleratorSetting, WhisperAcceleratorSetting,
 };
@@ -45,6 +46,9 @@ enum LoadedEngine {
     GigaAM(GigaAMModel),
     Canary(CanaryModel),
     Cohere(CohereModel),
+    /// Cache-aware streaming Parakeet (parakeet-rs). Supports live incremental
+    /// decode; here it's used batch (whole clip) for the standard transcribe path.
+    ParakeetStreaming(StreamingTranscriber),
 }
 
 /// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
@@ -307,6 +311,15 @@ impl TranscriptionManager {
                     anyhow::anyhow!(error_msg)
                 })?;
                 LoadedEngine::Whisper(engine)
+            }
+            EngineType::ParakeetStreaming => {
+                let engine = StreamingTranscriber::load(&model_path).map_err(|e| {
+                    let error_msg =
+                        format!("Failed to load streaming parakeet model {}: {}", model_id, e);
+                    emit_loading_failed(&error_msg);
+                    anyhow::anyhow!(error_msg)
+                })?;
+                LoadedEngine::ParakeetStreaming(engine)
             }
             EngineType::Parakeet => {
                 let engine =
@@ -629,6 +642,15 @@ impl TranscriptionManager {
                                 .transcribe(&audio, &options)
                                 .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
                         }
+                        LoadedEngine::ParakeetStreaming(streaming_engine) => streaming_engine
+                            .transcribe_full(&audio)
+                            .map(|text| transcribe_rs::TranscriptionResult {
+                                text,
+                                segments: None,
+                            })
+                            .map_err(|e| {
+                                anyhow::anyhow!("Streaming Parakeet transcription failed: {}", e)
+                            }),
                     }
                 },
             ));

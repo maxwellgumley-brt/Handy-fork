@@ -58,6 +58,17 @@ impl StreamingTranscriber {
         }
         Ok(self.stream.get_transcript())
     }
+
+    /// Batch-transcribe a complete clip (used when the streaming model is the
+    /// selected transcription model and there's no live session — the model
+    /// still runs incrementally internally, we just want the final text).
+    pub fn transcribe_full(&mut self, audio: &[f32]) -> Result<String> {
+        self.stream.reset();
+        self.stream
+            .transcribe_audio(audio)
+            .map_err(|e| anyhow!("streaming transcribe_audio failed: {e}"))?;
+        Ok(self.stream.get_transcript())
+    }
 }
 
 /// Execution provider for the streaming model: DirectML on Windows (matching
