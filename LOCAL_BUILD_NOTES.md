@@ -53,11 +53,33 @@ Remove-Item C:\Handy -Recurse -Force   # then scripts\build.ps1 recreates C:\Han
 
 ## Streaming model (incremental STT)
 
-The `feat/streaming-stt` branch adds a live-preview Parakeet model. Select
-**"Parakeet Streaming (English)"** in Settings → Models (downloads ~2.35 GB from
-HuggingFace) to see text appear as you speak. To go CPU-only for the *batch* models
+The `feat/streaming-stt` branch adds a live-preview Parakeet model. It is the
+default selected model; on a fresh install the app **downloads it at runtime** on
+first use (the stock model-download flow). To go CPU-only for the *batch* models
 (no Vulkan/`H:` needed), set the Windows `transcribe-rs` features to `whisper-cpp`
 instead of `whisper-vulkan` in `src-tauri/Cargo.toml`.
+
+### Model backup (checked in, NOT bundled)
+
+The streaming model is versioned in the repo at `model-backup/nemotron-streaming-en-0.6b/`
+via **Git LFS** (see `.gitattributes`) purely as a backup — it is deliberately kept
+**out of** `src-tauri/resources/` so Tauri does **not** bundle it into the installer.
+
+**Why not bundle it.** We tried, and Windows installers can't carry it:
+
+- `encoder.onnx.data` is 2.45 GB. Every installer packager (NSIS `makensis`, WiX
+  `light.exe`) has a hard `2^31` (~2 GB) **per-file** limit, and a separate ~2 GB
+  **total-installer** limit. 64-bit/NSISBI only lifts the total, not per-file.
+- Splitting the file into `<2 GB` parts cleared the per-file limit, but the model
+  parts total 2.4 GB, which then blew past the ~2 GB *total* installer cap. So a
+  stock NSIS/WiX installer simply can't contain this model.
+
+The committed copy is stored as `<2 GB` split parts (`encoder.onnx.data.partNN`) so
+it pushes cleanly to any LFS server (no single file over the common 2 GB LFS cap).
+To reconstruct the original weight file: `cat encoder.onnx.data.part* > encoder.onnx.data`.
+
+A fresh clone must run `git lfs pull` to materialize the real files (otherwise only
+LFS pointer files are present).
 
 ## Git / remotes
 
