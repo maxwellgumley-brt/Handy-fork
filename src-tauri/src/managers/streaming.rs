@@ -8,7 +8,7 @@
 //! recording reuses it and just calls `reset()` to clear per-utterance state.
 
 use anyhow::{anyhow, Result};
-use log::warn;
+use log::{info, warn};
 use parakeet_rs::{ExecutionConfig, Nemotron, NemotronHandle};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,30 +111,45 @@ impl StreamingSession {
         let app = self.app.clone();
         self.active.store(true, Ordering::Relaxed);
 
+        info!("[streaming] live session worker started");
         let worker = std::thread::spawn(move || {
             let mut stream = Nemotron::from_shared(&handle);
             stream.reset();
+            let mut chunks = 0usize;
+            let mut logged_first = false;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    StreamCmd::Audio(samples) => match stream.transcribe_chunk(&samples) {
-                        Ok(new_text) if !new_text.is_empty() => {
-                            let full = stream.get_transcript();
-                            // The overlay only receives events emitted to its window
-                            // (an app-wide emit doesn't reach it), so target it directly.
-                            if let Some(w) = app.get_webview_window("recording_overlay") {
-                                let _ = w.emit(PARTIAL_EVENT, &full);
+                    StreamCmd::Audio(samples) => {
+                        chunks += 1;
+                        match stream.transcribe_chunk(&samples) {
+                            Ok(new_text) if !new_text.is_empty() => {
+                                let full = stream.get_transcript();
+                                if !logged_first {
+                                    info!("[streaming] first words decoded after {chunks} chunks: '{full}'");
+                                    logged_first = true;
+                                }
+                                // The overlay only receives events emitted to its window
+                                // (an app-wide emit doesn't reach it), so target it directly.
+                                if let Some(w) = app.get_webview_window("recording_overlay") {
+                                    let _ = w.emit(PARTIAL_EVENT, &full);
+                                }
+                                let _ = app.emit(PARTIAL_EVENT, full);
                             }
-                            let _ = app.emit(PARTIAL_EVENT, full);
+                            Ok(_) => {}
+                            Err(e) => warn!("[streaming] chunk error: {e}"),
                         }
-                        Ok(_) => {}
-                        Err(e) => warn!("streaming chunk error: {e}"),
-                    },
+                    }
                     StreamCmd::Finish(reply) => {
                         let pad = vec![0.0f32; STREAM_CHUNK_SAMPLES];
                         for _ in 0..3 {
                             let _ = stream.transcribe_chunk(&pad);
                         }
-                        let _ = reply.send(stream.get_transcript());
+                        let transcript = stream.get_transcript();
+                        info!(
+                            "[streaming] session finished after {chunks} chunks, transcript len={}",
+                            transcript.len()
+                        );
+                        let _ = reply.send(transcript);
                         break;
                     }
                 }

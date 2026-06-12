@@ -13,7 +13,7 @@ use crate::utils::{
 };
 use crate::TranscriptionCoordinator;
 use ferrous_opencc::{config::BuiltinConfig, OpenCC};
-use log::{debug, error, warn};
+use log::{debug, error, info, warn};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -483,11 +483,21 @@ impl ShortcutAction for TranscribeAction {
             // partial transcript appears while recording. Degrades gracefully to the
             // normal batch path when the model isn't a streaming model (or not yet
             // loaded) — streaming_handle() returns None.
-            if let Some(handle) = tm.streaming_handle() {
-                if let Some(session) =
-                    app.try_state::<crate::managers::streaming::StreamingSession>()
-                {
-                    session.start(handle);
+            match tm.streaming_handle() {
+                Some(handle) => {
+                    info!("[streaming] starting live session (streaming model is loaded)");
+                    if let Some(session) =
+                        app.try_state::<crate::managers::streaming::StreamingSession>()
+                    {
+                        session.start(handle);
+                    }
+                }
+                None => {
+                    info!(
+                        "[streaming] live session NOT started — model_loaded={}, selected_model='{}' (batch mode this recording)",
+                        tm.is_model_loaded(),
+                        get_settings(app).selected_model
+                    );
                 }
             }
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
