@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 560 ms of 16 kHz audio — the natural chunk the Nemotron streaming model
 /// consumes. Used to flush trailing audio on finish.
@@ -118,7 +118,13 @@ impl StreamingSession {
                 match cmd {
                     StreamCmd::Audio(samples) => match stream.transcribe_chunk(&samples) {
                         Ok(new_text) if !new_text.is_empty() => {
-                            let _ = app.emit(PARTIAL_EVENT, stream.get_transcript());
+                            let full = stream.get_transcript();
+                            // The overlay only receives events emitted to its window
+                            // (an app-wide emit doesn't reach it), so target it directly.
+                            if let Some(w) = app.get_webview_window("recording_overlay") {
+                                let _ = w.emit(PARTIAL_EVENT, &full);
+                            }
+                            let _ = app.emit(PARTIAL_EVENT, full);
                         }
                         Ok(_) => {}
                         Err(e) => warn!("streaming chunk error: {e}"),
