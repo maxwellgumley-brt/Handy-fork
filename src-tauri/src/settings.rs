@@ -479,11 +479,11 @@ fn default_translate_to_english() -> bool {
 }
 
 fn default_start_hidden() -> bool {
-    false
+    true
 }
 
 fn default_autostart_enabled() -> bool {
-    false
+    true
 }
 
 fn default_update_checks_enabled() -> bool {
@@ -514,7 +514,7 @@ fn default_word_correction_threshold() -> f64 {
 }
 
 fn default_auto_stop_silence_secs() -> f32 {
-    4.0
+    2.5
 }
 
 fn default_paste_delay_ms() -> u64 {
@@ -534,7 +534,7 @@ fn default_recording_retention_period() -> RecordingRetentionPeriod {
 }
 
 fn default_audio_feedback_volume() -> f32 {
-    1.0
+    0.52
 }
 
 fn default_sound_theme() -> SoundTheme {
@@ -542,7 +542,7 @@ fn default_sound_theme() -> SoundTheme {
 }
 
 fn default_post_process_enabled() -> bool {
-    false
+    true
 }
 
 fn default_app_language() -> String {
@@ -556,7 +556,7 @@ fn default_show_tray_icon() -> bool {
 }
 
 fn default_post_process_provider_id() -> String {
-    "openai".to_string()
+    "custom".to_string()
 }
 
 fn default_post_process_providers() -> Vec<PostProcessProvider> {
@@ -641,7 +641,7 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
     providers.push(PostProcessProvider {
         id: "custom".to_string(),
         label: "Custom".to_string(),
-        base_url: "http://localhost:11434/v1".to_string(),
+        base_url: "http://192.168.10.10:18110/v1".to_string(),
         allow_base_url_edit: true,
         models_endpoint: Some("/models".to_string()),
         supports_structured_output: false,
@@ -661,6 +661,9 @@ fn default_post_process_api_keys() -> SecretMap {
 fn default_model_for_provider(provider_id: &str) -> String {
     if provider_id == APPLE_INTELLIGENCE_PROVIDER_ID {
         return APPLE_INTELLIGENCE_DEFAULT_MODEL_ID.to_string();
+    }
+    if provider_id == "custom" {
+        return "subscription/haiku-4.5".to_string();
     }
     String::new()
 }
@@ -833,8 +836,8 @@ pub fn get_default_settings() -> AppSettings {
             description:
                 "Hold to talk (release stops); tap to keep recording until you stop speaking."
                     .to_string(),
-            default_binding: "".to_string(),
-            current_binding: "".to_string(),
+            default_binding: "ctrl+space".to_string(),
+            current_binding: "ctrl+space".to_string(),
             mode: RecordingMode::PushToTalk,
         },
     );
@@ -887,13 +890,13 @@ pub fn get_default_settings() -> AppSettings {
         bindings,
         legacy_push_to_talk: None,
         auto_stop_silence_secs: default_auto_stop_silence_secs(),
-        audio_feedback: false,
+        audio_feedback: true,
         audio_feedback_volume: default_audio_feedback_volume(),
         sound_theme: default_sound_theme(),
         start_hidden: default_start_hidden(),
         autostart_enabled: default_autostart_enabled(),
         update_checks_enabled: default_update_checks_enabled(),
-        selected_model: "".to_string(),
+        selected_model: "nemotron-streaming-en-0.6b".to_string(),
         always_on_microphone: false,
         selected_microphone: None,
         clamshell_microphone: None,
@@ -904,7 +907,7 @@ pub fn get_default_settings() -> AppSettings {
         debug_mode: false,
         log_level: default_log_level(),
         custom_words: Vec::new(),
-        model_unload_timeout: ModelUnloadTimeout::default(),
+        model_unload_timeout: ModelUnloadTimeout::Never,
         word_correction_threshold: default_word_correction_threshold(),
         history_limit: default_history_limit(),
         recording_retention_period: default_recording_retention_period(),
@@ -918,11 +921,11 @@ pub fn get_default_settings() -> AppSettings {
         post_process_api_keys: default_post_process_api_keys(),
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
-        post_process_selected_prompt_id: None,
-        mute_while_recording: false,
+        post_process_selected_prompt_id: Some("default_improve_transcriptions".to_string()),
+        mute_while_recording: true,
         append_trailing_space: false,
         app_language: default_app_language(),
-        experimental_enabled: false,
+        experimental_enabled: true,
         lazy_stream_close: false,
         keyboard_implementation: KeyboardImplementation::default(),
         show_tray_icon: default_show_tray_icon(),
