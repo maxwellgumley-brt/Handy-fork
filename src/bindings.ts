@@ -21,6 +21,18 @@ async resetBinding(id: string) : Promise<Result<BindingResponse, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Remove a binding's hotkey entirely (unregister the OS shortcut and store an
+ * empty current_binding). Lets the user unbind a mode they don't use.
+ */
+async clearBinding(id: string) : Promise<Result<BindingResponse, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_binding", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeBindingMode(id: string, mode: RecordingMode) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding_mode", { id, mode }) };

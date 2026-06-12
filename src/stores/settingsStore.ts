@@ -34,6 +34,7 @@ interface SettingsStore {
   updateBinding: (id: string, binding: string) => Promise<void>;
   changeBindingMode: (id: string, mode: RecordingMode) => Promise<void>;
   resetBinding: (id: string) => Promise<void>;
+  clearBinding: (id: string) => Promise<void>;
   getSetting: <K extends keyof Settings>(key: K) => Settings[K] | undefined;
   isUpdatingKey: (key: string) => boolean;
   playTestSound: (soundType: "start" | "stop") => Promise<void>;
@@ -445,6 +446,23 @@ export const useSettingsStore = create<SettingsStore>()(
         await refreshSettings();
       } catch (error) {
         console.error(`Failed to reset binding ${id}:`, error);
+      } finally {
+        setUpdating(updateKey, false);
+      }
+    },
+
+    // Clear a binding's hotkey entirely (unbind)
+    clearBinding: async (id) => {
+      const { setUpdating, refreshSettings } = get();
+      const updateKey = `binding_${id}`;
+
+      setUpdating(updateKey, true);
+
+      try {
+        await commands.clearBinding(id);
+        await refreshSettings();
+      } catch (error) {
+        console.error(`Failed to clear binding ${id}:`, error);
       } finally {
         setUpdating(updateKey, false);
       }

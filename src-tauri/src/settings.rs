@@ -807,26 +807,18 @@ fn migrate_recording_modes(settings: &mut AppSettings) -> bool {
 pub const SETTINGS_STORE_PATH: &str = "settings_store.json";
 
 pub fn get_default_settings() -> AppSettings {
-    #[cfg(target_os = "windows")]
-    let default_shortcut = "ctrl+space";
-    #[cfg(target_os = "macos")]
-    let default_shortcut = "option+space";
-    #[cfg(target_os = "linux")]
-    let default_shortcut = "ctrl+space";
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let default_shortcut = "alt+space";
-
     let mut bindings = HashMap::new();
-    // Push-to-talk slot: hold to record. Keeps the historical "transcribe" id and
-    // default key so existing users' binding migrates in place.
+    // Push-to-talk slot: hold to record. Unbound by default, like the other mode
+    // slots — the user assigns whichever hotkey(s) they want. Keeps the historical
+    // "transcribe" id so existing users' binding migrates in place.
     bindings.insert(
         "transcribe".to_string(),
         ShortcutBinding {
             id: "transcribe".to_string(),
             name: "Push-to-talk".to_string(),
             description: "Hold to record, release to stop.".to_string(),
-            default_binding: default_shortcut.to_string(),
-            current_binding: default_shortcut.to_string(),
+            default_binding: "".to_string(),
+            current_binding: "".to_string(),
             mode: RecordingMode::PushToTalk,
         },
     );

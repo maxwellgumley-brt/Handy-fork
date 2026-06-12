@@ -326,6 +326,7 @@ pub fn run(cli_args: CliArgs) {
         .commands(collect_commands![
             shortcut::change_binding,
             shortcut::reset_binding,
+            shortcut::clear_binding,
             shortcut::change_binding_mode,
             shortcut::change_auto_stop_silence_secs_setting,
             shortcut::change_audio_feedback_setting,

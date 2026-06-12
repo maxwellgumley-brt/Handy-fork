@@ -30,6 +30,7 @@ interface UseSettingsReturn {
   updateBinding: (id: string, binding: string) => Promise<void>;
   changeBindingMode: (id: string, mode: RecordingMode) => Promise<void>;
   resetBinding: (id: string) => Promise<void>;
+  clearBinding: (id: string) => Promise<void>;
 
   // Convenience getters
   getSetting: <K extends keyof Settings>(key: K) => Settings[K] | undefined;
@@ -74,6 +75,7 @@ export const useSettings = (): UseSettingsReturn => {
     updateBinding: store.updateBinding,
     changeBindingMode: store.changeBindingMode,
     resetBinding: store.resetBinding,
+    clearBinding: store.clearBinding,
     getSetting: store.getSetting,
     setPostProcessProvider: store.setPostProcessProvider,
     updatePostProcessBaseUrl: store.updatePostProcessBaseUrl,

@@ -205,7 +205,43 @@ pub fn change_binding(
 #[specta::specta]
 pub fn reset_binding(app: AppHandle, id: String) -> Result<BindingResponse, String> {
     let binding = settings::get_stored_binding(&app, &id);
+    // Slots that default to no hotkey (toggle, auto-stop, push-to-talk) reset by clearing.
+    if binding.default_binding.trim().is_empty() {
+        return clear_binding(app, id);
+    }
     change_binding(app, id, binding.default_binding)
+}
+
+/// Remove a binding's hotkey entirely (unregister the OS shortcut and store an
+/// empty current_binding). Lets the user unbind a mode they don't use.
+#[tauri::command]
+#[specta::specta]
+pub fn clear_binding(app: AppHandle, id: String) -> Result<BindingResponse, String> {
+    let mut settings = settings::get_settings(&app);
+    let Some(mut b) = settings.bindings.get(&id).cloned() else {
+        return Ok(BindingResponse {
+            success: false,
+            binding: None,
+            error: Some(format!("Binding with id '{}' not found", id)),
+        });
+    };
+
+    // Unregister the live OS shortcut (cancel is managed dynamically, so skip).
+    if id != "cancel" && !b.current_binding.trim().is_empty() {
+        if let Err(e) = unregister_shortcut(&app, b.clone()) {
+            error!("clear_binding: failed to unregister '{}': {}", id, e);
+        }
+    }
+
+    b.current_binding = String::new();
+    settings.bindings.insert(id, b.clone());
+    settings::write_settings(&app, settings);
+
+    Ok(BindingResponse {
+        success: true,
+        binding: Some(b),
+        error: None,
+    })
 }
 
 /// Temporarily unregister a binding while the user is editing it in the UI.

@@ -163,6 +163,8 @@
         "loading": "Loading shortcuts...",
         "none": "No shortcuts configured",
         "notFound": "Shortcut not found",
+        "notSet": "Not set",
+        "clear": "Clear shortcut",
         "pressKeys": "Press keys...",
         "bindings": {
           "transcribe": {
