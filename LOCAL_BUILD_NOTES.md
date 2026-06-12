@@ -1,70 +1,67 @@
 # Local Build Notes (Windows) — this fork
 
-Personal setup notes for building Handy on this machine. Not part of upstream.
-Everything lives under `C:\Handy`.
+Personal setup notes. Not part of upstream.
+
+- **Source repo:** `C:\Users\Max\code\handy-fork` (here).
+- **Build artifacts:** `C:\Handy\target` (kept out of the source tree; see "Why H:").
 
 ## TL;DR — build & run
 
 ```powershell
-subst H: C:\Handy\target      # once per login session (see "Why H:" below)
-bun tauri dev                 # run the app (hot reload)
-bun tauri build               # produce the installer (MSI/NSIS)
+scripts\build.ps1 dev      # hot-reload dev app
+scripts\build.ps1 build    # produce the MSI/NSIS installers
 ```
 
-If `bun` isn't found, open a **new** terminal (the installer added it to PATH),
-or call it directly: `& "$env:USERPROFILE\.bun\bin\bun.exe" tauri dev`.
+`scripts\build.ps1` sets the toolchain env, maps `H:` → `C:\Handy\target`, and
+runs `bun tauri`. To do it by hand: `subst H: C:\Handy\target` then `bun tauri dev`.
+If `bun` isn't found, open a new terminal or use `& "$env:USERPROFILE\.bun\bin\bun.exe"`.
+
+## Why the `H:` drive alias (MAX_PATH)
+
+whisper.cpp's Vulkan **shader generator** nests CMake/MSBuild paths ~255 chars deep.
+Windows' MAX_PATH is 260, and this repo's own path plus `src-tauri\target\...` blows
+past it. MSBuild's file tracker ignores the long-path registry flag, so the fix is a
+**short build root**: `subst H: C:\Handy\target` makes it `H:\` (3 chars). Cargo is
+pointed there via `.cargo/config.toml` → `target-dir = "H:/"`. Only the *build output*
+uses the alias; the **source stays here**.
+
+- The alias is **session-only** — `scripts\build.ps1` re-creates it; or re-run
+  `subst H: C:\Handy\target` after each reboot.
+- `.cargo/config.toml` and `src-tauri/tauri.conf.json` are marked git **skip-worktree**
+  (local-only): the first sets `target-dir`, the second disables code-signing + updater
+  artifacts so the installer builds unsigned. List them with `git ls-files -v | sls '^S'`;
+  undo with `git update-index --no-skip-worktree <file>`.
 
 ## One-time setup (already done on this machine)
 
-These are installed/persisted and survive reboots:
+Persisted, survive reboots: **Bun** (`~\.bun`, on PATH), JS deps (`bun install`),
+**libclang** via `python -m pip install --user libclang` (`LIBCLANG_PATH`, User),
+**Vulkan SDK 1.4.350.0** at `C:\VulkanSDK\1.4.350.0` (`VULKAN_SDK`, Machine — the one
+admin step), and the VAD model at `src-tauri/resources/models/silero_vad_v4.onnx`.
+Already present: Rust (msvc), Node, CMake, VS Build Tools 2022 (C++), WebView2.
 
-- **Bun** — JS package manager (`~\.bun`), added to user PATH.
-- **JS deps** — `bun install` (run again if `package.json` changes).
-- **libclang** — needed by `whisper-rs-sys` bindgen. Installed as the prebuilt
-  Python wheel (no admin): `python -m pip install --user libclang`.
-  Persisted env: `LIBCLANG_PATH` (User) → `...\Python313\site-packages\clang\native`.
-- **Vulkan SDK 1.4.350.0** — needed by the `whisper-vulkan` GPU backend (build-time:
-  `vulkan-1.lib`, `glslc.exe`, headers). Installed to `C:\VulkanSDK\1.4.350.0` (the one
-  step that required admin). Sets `VULKAN_SDK` (Machine) automatically.
-- **VAD model** — `src-tauri/resources/models/silero_vad_v4.onnx` is present.
+## Leftover `C:\Handy` full copy
 
-Prereqs that were already on the machine: Rust (msvc), Node, CMake, VS Build Tools
-2022 (C++), WebView2.
-
-## Why the `H:` drive alias
-
-whisper.cpp's Vulkan **shader generator** nests CMake + MSBuild paths ~255 chars deep.
-Windows' MAX_PATH limit is 260, and our real path
-`C:\Handy\src-tauri\target\...` blows past it. MSBuild's file tracker ignores the
-long-path registry flag, so the fix is to keep the build root short.
-
-`subst H: C:\Handy\target` makes the build root just `H:\` (3 chars). Cargo is told to
-use it via `.cargo/config.toml` → `target-dir = "H:/"`. **The build output still lives
-physically in `C:\Handy\target`** — `H:` is only an alias used during compilation.
-
-- The alias is **session-only**: re-run `subst H: C:\Handy\target` after each reboot.
-- Check it's mapped: `subst` (should list `H:\: => C:\Handy\target`).
-- The `.cargo/config.toml` change is marked git **skip-worktree**, so it stays local and
-  never shows in `git status` or gets committed. To see/undo it:
-  `git update-index --no-skip-worktree .cargo/config.toml`.
-
-## Don't need GPU? (simpler, no `H:` needed)
-
-The whole path mess comes only from the Vulkan backend. To build CPU-only, edit
-`src-tauri/Cargo.toml` under `[target.'cfg(windows)'.dependencies]`:
-
-```toml
-transcribe-rs = { version = "0.3.3", features = ["whisper-cpp", "ort-directml"] }
-```
-
-(i.e. `whisper-cpp` instead of `whisper-vulkan`). Then no `subst`/`H:` is required and
-the build sits at the normal `src-tauri/target`. Whisper runs on CPU — correct, just
-slower than GPU.
-
-## Git / fork
-
-`origin` points at upstream `cjpais/Handy`. Add your own fork as a remote when ready:
+The whole repo was once relocated to `C:\Handy`; it's since been moved back here.
+`C:\Handy` still holds a redundant copy of the old repo alongside `target\`. It's
+harmless (builds only write to `C:\Handy\target`). To remove the clutter, **after a
+reboot** (clears stale file locks):
 
 ```powershell
-git remote add fork https://github.com/<you>/Handy.git
+Remove-Item C:\Handy -Recurse -Force   # then scripts\build.ps1 recreates C:\Handy\target
 ```
+
+## Streaming model (incremental STT)
+
+The `feat/streaming-stt` branch adds a live-preview Parakeet model. Select
+**"Parakeet Streaming (English)"** in Settings → Models (downloads ~2.35 GB from
+HuggingFace) to see text appear as you speak. To go CPU-only for the *batch* models
+(no Vulkan/`H:` needed), set the Windows `transcribe-rs` features to `whisper-cpp`
+instead of `whisper-vulkan` in `src-tauri/Cargo.toml`.
+
+## Git / remotes
+
+- `origin` → upstream `cjpais/Handy` (for pulling updates).
+- `fork` → `http://192.168.10.10:3000/max/Handy-Fork.git` (your Gitea).
+- Credentials persist via Git Credential Manager (`credential.helper manager`).
+- Push: `git push -u fork --all`.
