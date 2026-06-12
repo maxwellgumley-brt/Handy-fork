@@ -77,6 +77,25 @@ impl From<LogLevel> for tauri_plugin_log::LogLevel {
     }
 }
 
+/// Recording behavior for a transcribe binding.
+/// - `PushToTalk`: hold the key to record, release to stop.
+/// - `Toggle`: press to start, press again to stop.
+/// - `AutoStop`: press to start, stops automatically after a gap of silence
+///   (configurable via `auto_stop_silence_secs`); pressing again stops early.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingMode {
+    PushToTalk,
+    Toggle,
+    AutoStop,
+}
+
+impl Default for RecordingMode {
+    fn default() -> Self {
+        RecordingMode::PushToTalk
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 pub struct ShortcutBinding {
     pub id: String,
@@ -84,6 +103,10 @@ pub struct ShortcutBinding {
     pub description: String,
     pub default_binding: String,
     pub current_binding: String,
+    /// Recording mode for transcribe bindings. Defaults to `PushToTalk` so
+    /// settings persisted before this field existed deserialize cleanly.
+    #[serde(default)]
+    pub mode: RecordingMode,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
@@ -337,7 +360,18 @@ impl std::ops::DerefMut for SecretMap {
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 pub struct AppSettings {
     pub bindings: HashMap<String, ShortcutBinding>,
-    pub push_to_talk: bool,
+    /// Legacy global recording mode, replaced by per-binding `ShortcutBinding.mode`.
+    /// Kept only so old persisted settings deserialize; consumed and cleared by
+    /// `migrate_recording_modes`. Never read this directly elsewhere.
+    #[serde(
+        default,
+        rename = "push_to_talk",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_push_to_talk: Option<bool>,
+    /// Seconds of continuous silence before an AutoStop binding stops recording.
+    #[serde(default = "default_auto_stop_silence_secs")]
+    pub auto_stop_silence_secs: f32,
     pub audio_feedback: bool,
     #[serde(default = "default_audio_feedback_volume")]
     pub audio_feedback_volume: f32,
@@ -477,6 +511,10 @@ fn default_log_level() -> LogLevel {
 
 fn default_word_correction_threshold() -> f64 {
     0.18
+}
+
+fn default_auto_stop_silence_secs() -> f32 {
+    4.0
 }
 
 fn default_paste_delay_ms() -> u64 {
@@ -710,6 +748,62 @@ fn ensure_post_process_defaults(settings: &mut AppSettings) -> bool {
     changed
 }
 
+/// Insert any default bindings (e.g. the per-mode transcribe slots) that an
+/// older persisted settings file is missing. Returns true if anything changed.
+fn merge_default_bindings(settings: &mut AppSettings) -> bool {
+    let mut changed = false;
+    for (key, value) in get_default_settings().bindings {
+        if !settings.bindings.contains_key(&key) {
+            debug!("Adding missing binding: {}", key);
+            settings.bindings.insert(key, value);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Migrate the legacy global `push_to_talk` bool to per-binding recording modes.
+/// `push_to_talk == true` was push-to-talk (already the default, nothing to do).
+/// `push_to_talk == false` was the global toggle behavior: move the transcribe
+/// key onto the dedicated Toggle slot and switch the post-process binding to
+/// Toggle. The legacy field is consumed (cleared) so this runs at most once.
+/// Returns true if settings were changed (and should be persisted).
+/// Call after `merge_default_bindings` so the Toggle slot exists.
+fn migrate_recording_modes(settings: &mut AppSettings) -> bool {
+    let legacy = match settings.legacy_push_to_talk.take() {
+        Some(v) => v,
+        None => return false,
+    };
+
+    if !legacy {
+        let transcribe_key = settings
+            .bindings
+            .get("transcribe")
+            .map(|b| b.current_binding.clone())
+            .unwrap_or_default();
+        let toggle_empty = settings
+            .bindings
+            .get("transcribe_toggle")
+            .map(|b| b.current_binding.is_empty())
+            .unwrap_or(false);
+
+        if !transcribe_key.is_empty() && toggle_empty {
+            if let Some(toggle) = settings.bindings.get_mut("transcribe_toggle") {
+                toggle.current_binding = transcribe_key;
+            }
+            if let Some(transcribe) = settings.bindings.get_mut("transcribe") {
+                transcribe.current_binding = String::new();
+            }
+        }
+        if let Some(pp) = settings.bindings.get_mut("transcribe_with_post_process") {
+            pp.mode = RecordingMode::Toggle;
+        }
+    }
+
+    // Legacy field was consumed via take(); persist the cleared state.
+    true
+}
+
 pub const SETTINGS_STORE_PATH: &str = "settings_store.json";
 
 pub fn get_default_settings() -> AppSettings {
@@ -723,14 +817,41 @@ pub fn get_default_settings() -> AppSettings {
     let default_shortcut = "alt+space";
 
     let mut bindings = HashMap::new();
+    // Push-to-talk slot: hold to record. Keeps the historical "transcribe" id and
+    // default key so existing users' binding migrates in place.
     bindings.insert(
         "transcribe".to_string(),
         ShortcutBinding {
             id: "transcribe".to_string(),
-            name: "Transcribe".to_string(),
-            description: "Converts your speech into text.".to_string(),
+            name: "Push-to-talk".to_string(),
+            description: "Hold to record, release to stop.".to_string(),
             default_binding: default_shortcut.to_string(),
             current_binding: default_shortcut.to_string(),
+            mode: RecordingMode::PushToTalk,
+        },
+    );
+    // Toggle slot: press to start, press again to stop. Unbound by default.
+    bindings.insert(
+        "transcribe_toggle".to_string(),
+        ShortcutBinding {
+            id: "transcribe_toggle".to_string(),
+            name: "Toggle".to_string(),
+            description: "Press to start, press again to stop.".to_string(),
+            default_binding: "".to_string(),
+            current_binding: "".to_string(),
+            mode: RecordingMode::Toggle,
+        },
+    );
+    // Auto-stop slot: press to start, stops after a gap of silence. Unbound by default.
+    bindings.insert(
+        "transcribe_auto_stop".to_string(),
+        ShortcutBinding {
+            id: "transcribe_auto_stop".to_string(),
+            name: "Auto-stop on silence".to_string(),
+            description: "Press to start; stops automatically after you stop speaking.".to_string(),
+            default_binding: "".to_string(),
+            current_binding: "".to_string(),
+            mode: RecordingMode::AutoStop,
         },
     );
     #[cfg(target_os = "windows")]
@@ -751,6 +872,7 @@ pub fn get_default_settings() -> AppSettings {
                 .to_string(),
             default_binding: default_post_process_shortcut.to_string(),
             current_binding: default_post_process_shortcut.to_string(),
+            mode: RecordingMode::PushToTalk,
         },
     );
     bindings.insert(
@@ -761,12 +883,14 @@ pub fn get_default_settings() -> AppSettings {
             description: "Cancels the current recording.".to_string(),
             default_binding: "escape".to_string(),
             current_binding: "escape".to_string(),
+            mode: RecordingMode::default(),
         },
     );
 
     AppSettings {
         bindings,
-        push_to_talk: true,
+        legacy_push_to_talk: None,
+        auto_stop_silence_secs: default_auto_stop_silence_secs(),
         audio_feedback: false,
         audio_feedback_volume: default_audio_feedback_volume(),
         sound_theme: default_sound_theme(),
@@ -851,20 +975,13 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
         match serde_json::from_value::<AppSettings>(settings_value) {
             Ok(mut settings) => {
                 debug!("Found existing settings: {:?}", settings);
-                let default_settings = get_default_settings();
-                let mut updated = false;
-
-                // Merge default bindings into existing settings
-                for (key, value) in default_settings.bindings {
-                    if !settings.bindings.contains_key(&key) {
-                        debug!("Adding missing binding: {}", key);
-                        settings.bindings.insert(key, value);
-                        updated = true;
-                    }
+                let mut updated = merge_default_bindings(&mut settings);
+                if migrate_recording_modes(&mut settings) {
+                    updated = true;
                 }
 
                 if updated {
-                    debug!("Settings updated with new bindings");
+                    debug!("Settings updated with new bindings/migrations");
                     store.set("settings", serde_json::to_value(&settings).unwrap());
                 }
 
@@ -908,7 +1025,20 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
         default_settings
     };
 
-    if ensure_post_process_defaults(&mut settings) {
+    let mut changed = ensure_post_process_defaults(&mut settings);
+    // Binding merge + mode migration only matter for an un-migrated store (legacy
+    // `push_to_talk` still present). `load_or_create_app_settings` normally handles
+    // this once at startup; this guard keeps get_settings cheap on the hot path
+    // while still being correct if it runs first.
+    if settings.legacy_push_to_talk.is_some() {
+        if merge_default_bindings(&mut settings) {
+            changed = true;
+        }
+        if migrate_recording_modes(&mut settings) {
+            changed = true;
+        }
+    }
+    if changed {
         store.set("settings", serde_json::to_value(&settings).unwrap());
     }
 

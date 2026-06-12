@@ -1,6 +1,6 @@
 use crate::audio_toolkit::{list_input_devices, vad::SmoothedVad, AudioRecorder, SileroVad};
 use crate::helpers::clamshell;
-use crate::settings::{get_settings, AppSettings};
+use crate::settings::{get_settings, AppSettings, RecordingMode};
 use crate::utils;
 use log::{debug, error, info};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,6 +134,25 @@ fn create_audio_recorder(
             let app_handle = app_handle.clone();
             move |levels| {
                 utils::emit_levels(&app_handle, &levels);
+            }
+        })
+        .with_auto_stop_callback({
+            // Fires on the recorder's worker thread when AutoStop silence elapses.
+            // Must NOT call stop_recording directly (it drains this same thread →
+            // deadlock); instead post to the coordinator, which runs the normal
+            // stop→transcribe pipeline.
+            let app_handle = app_handle.clone();
+            move || {
+                let Some(coordinator) = app_handle.try_state::<crate::TranscriptionCoordinator>()
+                else {
+                    return;
+                };
+                let Some(rm) = app_handle.try_state::<Arc<AudioRecordingManager>>() else {
+                    return;
+                };
+                if let Some(binding_id) = rm.current_binding_id() {
+                    coordinator.notify_auto_stop(&binding_id);
+                }
             }
         });
 
@@ -398,7 +417,18 @@ impl AudioRecordingManager {
                 }
             }
 
+            // Configure auto-stop for this recording based on the fired binding's
+            // mode. 30 ms per frame; 0 disables (PTT/Toggle, or secs <= 0).
+            let settings = get_settings(&self.app_handle);
+            let frames = match settings.bindings.get(binding_id).map(|b| b.mode) {
+                Some(RecordingMode::AutoStop) if settings.auto_stop_silence_secs > 0.0 => {
+                    (f64::from(settings.auto_stop_silence_secs) * 1000.0 / 30.0).ceil() as usize
+                }
+                _ => 0,
+            };
+
             if let Some(rec) = self.recorder.lock().unwrap().as_ref() {
+                rec.set_auto_stop_silence_frames(frames);
                 if rec.start().is_ok() {
                     *self.is_recording.lock().unwrap() = true;
                     *state = RecordingState::Recording {
@@ -487,6 +517,14 @@ impl AudioRecordingManager {
             *self.state.lock().unwrap(),
             RecordingState::Recording { .. }
         )
+    }
+
+    /// The binding id currently recording, if any. Used by the auto-stop callback.
+    pub fn current_binding_id(&self) -> Option<String> {
+        match &*self.state.lock().unwrap() {
+            RecordingState::Recording { binding_id } => Some(binding_id.clone()),
+            RecordingState::Idle => None,
+        }
     }
 
     /// Cancel any ongoing recording without returning audio samples

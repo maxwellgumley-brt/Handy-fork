@@ -1,5 +1,6 @@
 use crate::actions::ACTION_MAP;
 use crate::managers::audio::AudioRecordingManager;
+use crate::settings::RecordingMode;
 use log::{debug, error, warn};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -15,7 +16,12 @@ enum Command {
         binding_id: String,
         hotkey_string: String,
         is_pressed: bool,
-        push_to_talk: bool,
+        mode: RecordingMode,
+    },
+    /// Posted by the recorder's VAD worker when a gap of silence elapses in
+    /// AutoStop mode. Honored only if still recording the same binding.
+    AutoStop {
+        binding_id: String,
     },
     Cancel {
         recording_was_active: bool,
@@ -38,7 +44,9 @@ pub struct TranscriptionCoordinator {
 }
 
 pub fn is_transcribe_binding(id: &str) -> bool {
-    id == "transcribe" || id == "transcribe_with_post_process"
+    // All transcribe slots (push-to-talk, toggle, auto-stop, post-process) share
+    // the "transcribe" id prefix and route through the coordinator.
+    id.starts_with("transcribe")
 }
 
 impl TranscriptionCoordinator {
@@ -56,7 +64,7 @@ impl TranscriptionCoordinator {
                             binding_id,
                             hotkey_string,
                             is_pressed,
-                            push_to_talk,
+                            mode,
                         } => {
                             // Debounce rapid-fire press events (key repeat / double-tap).
                             // Releases always pass through for push-to-talk.
@@ -69,26 +77,53 @@ impl TranscriptionCoordinator {
                                 last_press = Some(now);
                             }
 
-                            if push_to_talk {
-                                if is_pressed && matches!(stage, Stage::Idle) {
-                                    start(&app, &mut stage, &binding_id, &hotkey_string);
-                                } else if !is_pressed
-                                    && matches!(&stage, Stage::Recording(id) if id == &binding_id)
-                                {
-                                    stop(&app, &mut stage, &binding_id, &hotkey_string);
-                                }
-                            } else if is_pressed {
-                                match &stage {
-                                    Stage::Idle => {
+                            match mode {
+                                RecordingMode::PushToTalk => {
+                                    if is_pressed && matches!(stage, Stage::Idle) {
                                         start(&app, &mut stage, &binding_id, &hotkey_string);
-                                    }
-                                    Stage::Recording(id) if id == &binding_id => {
+                                    } else if !is_pressed
+                                        && matches!(&stage, Stage::Recording(id) if id == &binding_id)
+                                    {
                                         stop(&app, &mut stage, &binding_id, &hotkey_string);
                                     }
-                                    _ => {
-                                        debug!("Ignoring press for '{binding_id}': pipeline busy")
+                                }
+                                // Toggle and AutoStop have identical press semantics; AutoStop
+                                // additionally stops itself via Command::AutoStop.
+                                RecordingMode::Toggle | RecordingMode::AutoStop => {
+                                    if is_pressed {
+                                        match &stage {
+                                            Stage::Idle => {
+                                                start(
+                                                    &app,
+                                                    &mut stage,
+                                                    &binding_id,
+                                                    &hotkey_string,
+                                                );
+                                            }
+                                            Stage::Recording(id) if id == &binding_id => {
+                                                stop(&app, &mut stage, &binding_id, &hotkey_string);
+                                            }
+                                            _ => {
+                                                debug!(
+                                                    "Ignoring press for '{binding_id}': pipeline busy"
+                                                )
+                                            }
+                                        }
                                     }
                                 }
+                            }
+                        }
+                        Command::AutoStop { binding_id } => {
+                            // Honor only if still recording this binding. Any prior manual
+                            // stop/cancel already moved `stage`, so a late or duplicate
+                            // signal is a harmless no-op (single-threaded channel makes the
+                            // guard + transition atomic w.r.t. other commands).
+                            if matches!(&stage, Stage::Recording(id) if id == &binding_id) {
+                                debug!("Auto-stop firing for '{binding_id}'");
+                                let bid = binding_id.clone();
+                                stop(&app, &mut stage, &bid, &bid);
+                            } else {
+                                debug!("Ignoring stale auto-stop for '{binding_id}'");
                             }
                         }
                         Command::Cancel {
@@ -117,13 +152,13 @@ impl TranscriptionCoordinator {
     }
 
     /// Send a keyboard/signal input event for a transcribe binding.
-    /// For signal-based toggles, use `is_pressed: true` and `push_to_talk: false`.
+    /// For signal-based toggles, use `is_pressed: true` and `mode: RecordingMode::Toggle`.
     pub fn send_input(
         &self,
         binding_id: &str,
         hotkey_string: &str,
         is_pressed: bool,
-        push_to_talk: bool,
+        mode: RecordingMode,
     ) {
         if self
             .tx
@@ -131,7 +166,21 @@ impl TranscriptionCoordinator {
                 binding_id: binding_id.to_string(),
                 hotkey_string: hotkey_string.to_string(),
                 is_pressed,
-                push_to_talk,
+                mode,
+            })
+            .is_err()
+        {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Request that the currently-recording AutoStop binding stop now (posted by
+    /// the recorder's silence detector). No-op unless still recording `binding_id`.
+    pub fn notify_auto_stop(&self, binding_id: &str) {
+        if self
+            .tx
+            .send(Command::AutoStop {
+                binding_id: binding_id.to_string(),
             })
             .is_err()
         {

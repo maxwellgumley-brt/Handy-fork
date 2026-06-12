@@ -473,9 +473,27 @@ fn initialize_handy_keys_with_rollback(app: &AppHandle) -> Result<bool, String> 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_ptt_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_binding_mode(
+    app: AppHandle,
+    id: String,
+    mode: settings::RecordingMode,
+) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
-    settings.push_to_talk = enabled;
+    match settings.bindings.get_mut(&id) {
+        Some(binding) => {
+            binding.mode = mode;
+            settings::write_settings(&app, settings);
+            Ok(())
+        }
+        None => Err(format!("Unknown binding: {id}")),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_auto_stop_silence_secs_setting(app: AppHandle, secs: f32) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.auto_stop_silence_secs = secs;
     settings::write_settings(&app, settings);
     Ok(())
 }

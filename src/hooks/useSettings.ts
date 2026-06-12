@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
-import type { AppSettings as Settings, AudioDevice } from "@/bindings";
+import type {
+  AppSettings as Settings,
+  AudioDevice,
+  RecordingMode,
+} from "@/bindings";
 
 interface UseSettingsReturn {
   // State
@@ -24,6 +28,7 @@ interface UseSettingsReturn {
 
   // Binding-specific actions
   updateBinding: (id: string, binding: string) => Promise<void>;
+  changeBindingMode: (id: string, mode: RecordingMode) => Promise<void>;
   resetBinding: (id: string) => Promise<void>;
 
   // Convenience getters
@@ -67,6 +72,7 @@ export const useSettings = (): UseSettingsReturn => {
     refreshAudioDevices: store.refreshAudioDevices,
     refreshOutputDevices: store.refreshOutputDevices,
     updateBinding: store.updateBinding,
+    changeBindingMode: store.changeBindingMode,
     resetBinding: store.resetBinding,
     getSetting: store.getSetting,
     setPostProcessProvider: store.setPostProcessProvider,

@@ -6,6 +6,7 @@ import type {
   AudioDevice,
   WhisperAcceleratorSetting,
   OrtAcceleratorSetting,
+  RecordingMode,
 } from "@/bindings";
 import { commands } from "@/bindings";
 
@@ -31,6 +32,7 @@ interface SettingsStore {
   refreshAudioDevices: () => Promise<void>;
   refreshOutputDevices: () => Promise<void>;
   updateBinding: (id: string, binding: string) => Promise<void>;
+  changeBindingMode: (id: string, mode: RecordingMode) => Promise<void>;
   resetBinding: (id: string) => Promise<void>;
   getSetting: <K extends keyof Settings>(key: K) => Settings[K] | undefined;
   isUpdatingKey: (key: string) => boolean;
@@ -88,7 +90,8 @@ const settingUpdaters: {
     commands.changeAutostartSetting(value as boolean),
   update_checks_enabled: (value) =>
     commands.changeUpdateChecksSetting(value as boolean),
-  push_to_talk: (value) => commands.changePttSetting(value as boolean),
+  auto_stop_silence_secs: (value) =>
+    commands.changeAutoStopSilenceSecsSetting(value as number),
   selected_microphone: (value) =>
     commands.setSelectedMicrophone(
       (value as string) === "Default" || value === null
@@ -370,6 +373,60 @@ export const useSettingsStore = create<SettingsStore>()(
         }
 
         // Re-throw to let the caller know it failed
+        throw error;
+      } finally {
+        setUpdating(updateKey, false);
+      }
+    },
+
+    // Change a binding's recording mode (push-to-talk / toggle / auto-stop)
+    changeBindingMode: async (id, mode) => {
+      const { settings, setUpdating } = get();
+      const updateKey = `binding_mode_${id}`;
+      const originalMode = settings?.bindings?.[id]?.mode;
+
+      setUpdating(updateKey, true);
+
+      try {
+        // Optimistic update
+        set((state) => ({
+          settings: state.settings
+            ? {
+                ...state.settings,
+                bindings: {
+                  ...state.settings.bindings,
+                  [id]: {
+                    ...state.settings.bindings[id]!,
+                    mode,
+                  },
+                },
+              }
+            : null,
+        }));
+
+        const result = await commands.changeBindingMode(id, mode);
+        if (result.status === "error") {
+          throw new Error(result.error);
+        }
+      } catch (error) {
+        console.error(`Failed to update binding mode ${id}:`, error);
+        // Rollback on error
+        if (originalMode && get().settings) {
+          set((state) => ({
+            settings: state.settings
+              ? {
+                  ...state.settings,
+                  bindings: {
+                    ...state.settings.bindings,
+                    [id]: {
+                      ...state.settings.bindings[id]!,
+                      mode: originalMode,
+                    },
+                  },
+                }
+              : null,
+          }));
+        }
         throw error;
       } finally {
         setUpdating(updateKey, false);

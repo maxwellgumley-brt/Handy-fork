@@ -1,7 +1,7 @@
 use std::{
     io::Error,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::Duration,
@@ -36,6 +36,11 @@ pub struct AudioRecorder {
     worker_handle: Option<std::thread::JoinHandle<()>>,
     vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
+    /// Invoked once (per recording) when AutoStop silence is detected.
+    auto_stop_cb: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    /// Consecutive 30 ms silent frames before auto-stop fires. 0 = disabled.
+    /// Shared so it can be reconfigured per recording without rebuilding the worker.
+    auto_stop_silence_frames: Arc<AtomicUsize>,
 }
 
 impl AudioRecorder {
@@ -46,6 +51,8 @@ impl AudioRecorder {
             worker_handle: None,
             vad: None,
             level_cb: None,
+            auto_stop_cb: None,
+            auto_stop_silence_frames: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -60,6 +67,21 @@ impl AudioRecorder {
     {
         self.level_cb = Some(Arc::new(cb));
         self
+    }
+
+    pub fn with_auto_stop_callback<F>(mut self, cb: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.auto_stop_cb = Some(Arc::new(cb));
+        self
+    }
+
+    /// Set the consecutive-silence frame threshold for the next recording.
+    /// 30 ms per frame; 0 disables auto-stop. Safe to call any time.
+    pub fn set_auto_stop_silence_frames(&self, frames: usize) {
+        self.auto_stop_silence_frames
+            .store(frames, Ordering::Relaxed);
     }
 
     pub fn open(&mut self, device: Option<Device>) -> Result<(), Box<dyn std::error::Error>> {
@@ -83,6 +105,8 @@ impl AudioRecorder {
         let vad = self.vad.clone();
         // Move the optional level callback into the worker thread
         let level_cb = self.level_cb.clone();
+        let auto_stop_cb = self.auto_stop_cb.clone();
+        let auto_stop_silence_frames = self.auto_stop_silence_frames.clone();
 
         let worker = std::thread::spawn(move || {
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -159,7 +183,16 @@ impl AudioRecorder {
                 Ok((stream, sample_rate)) => {
                     let _ = init_tx.send(Ok(()));
                     // Keep the stream alive while we process samples.
-                    run_consumer(sample_rate, vad, sample_rx, cmd_rx, level_cb, stop_flag);
+                    run_consumer(
+                        sample_rate,
+                        vad,
+                        sample_rx,
+                        cmd_rx,
+                        level_cb,
+                        stop_flag,
+                        auto_stop_cb,
+                        auto_stop_silence_frames,
+                    );
                     drop(stream);
                 }
                 Err(error_message) => {
@@ -392,6 +425,7 @@ mod tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_consumer(
     in_sample_rate: u32,
     vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
@@ -399,6 +433,8 @@ fn run_consumer(
     cmd_rx: mpsc::Receiver<Cmd>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
     stop_flag: Arc<AtomicBool>,
+    auto_stop_cb: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    auto_stop_silence_frames: Arc<AtomicUsize>,
 ) {
     let mut frame_resampler = FrameResampler::new(
         in_sample_rate as usize,
@@ -408,6 +444,12 @@ fn run_consumer(
 
     let mut processed_samples = Vec::<f32>::new();
     let mut recording = false;
+
+    // ---------- auto-stop (silence detection) state ---------------------- //
+    // Only meaningful when auto_stop_silence_frames > 0 (AutoStop mode).
+    let mut spoke_at_least_once = false; // gate: never stop before the user speaks
+    let mut silence_frames: usize = 0; // consecutive non-speech 30 ms frames
+    let mut auto_stopped = false; // fire-once latch, reset on Cmd::Start
 
     // ---------- spectrum visualisation setup ---------------------------- //
     const BUCKETS: usize = 16;
@@ -430,24 +472,30 @@ fn run_consumer(
         4000.0, // vocal_max_hz
     );
 
+    /// Process one 30 ms frame; returns true if it was speech (kept).
+    /// Without a VAD every frame counts as speech (so auto-stop never fires).
     fn handle_frame(
         samples: &[f32],
         recording: bool,
         vad: &Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
         out_buf: &mut Vec<f32>,
-    ) {
+    ) -> bool {
         if !recording {
-            return;
+            return false;
         }
 
         if let Some(vad_arc) = vad {
             let mut det = vad_arc.lock().unwrap();
             match det.push_frame(samples).unwrap_or(VadFrame::Speech(samples)) {
-                VadFrame::Speech(buf) => out_buf.extend_from_slice(buf),
-                VadFrame::Noise => {}
+                VadFrame::Speech(buf) => {
+                    out_buf.extend_from_slice(buf);
+                    true
+                }
+                VadFrame::Noise => false,
             }
         } else {
             out_buf.extend_from_slice(samples);
+            true
         }
     }
 
@@ -469,9 +517,24 @@ fn run_consumer(
             }
         }
 
-        // ---------- existing pipeline ------------------------------------ //
+        // ---------- existing pipeline (+ live silence detection) --------- //
+        let threshold = auto_stop_silence_frames.load(Ordering::Relaxed);
         frame_resampler.push(&raw, &mut |frame: &[f32]| {
-            handle_frame(frame, recording, &vad, &mut processed_samples)
+            let is_speech = handle_frame(frame, recording, &vad, &mut processed_samples);
+            if recording && threshold > 0 && !auto_stopped {
+                if is_speech {
+                    spoke_at_least_once = true;
+                    silence_frames = 0;
+                } else if spoke_at_least_once {
+                    silence_frames += 1;
+                    if silence_frames >= threshold {
+                        auto_stopped = true; // fire exactly once per recording
+                        if let Some(cb) = &auto_stop_cb {
+                            cb();
+                        }
+                    }
+                }
+            }
         });
 
         // non-blocking check for a command
@@ -481,6 +544,10 @@ fn run_consumer(
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
+                    // Re-arm auto-stop for this recording.
+                    spoke_at_least_once = false;
+                    silence_frames = 0;
+                    auto_stopped = false;
                     visualizer.reset();
                     if let Some(v) = &vad {
                         v.lock().unwrap().reset();
@@ -498,7 +565,7 @@ fn run_consumer(
                         match sample_rx.recv_timeout(Duration::from_secs(2)) {
                             Ok(AudioChunk::Samples(remaining)) => {
                                 frame_resampler.push(&remaining, &mut |frame: &[f32]| {
-                                    handle_frame(frame, true, &vad, &mut processed_samples)
+                                    handle_frame(frame, true, &vad, &mut processed_samples);
                                 });
                             }
                             Ok(AudioChunk::EndOfStream) => break,
@@ -510,7 +577,7 @@ fn run_consumer(
                     }
 
                     frame_resampler.finish(&mut |frame: &[f32]| {
-                        handle_frame(frame, true, &vad, &mut processed_samples)
+                        handle_frame(frame, true, &vad, &mut processed_samples);
                     });
 
                     let _ = reply_tx.send(std::mem::take(&mut processed_samples));

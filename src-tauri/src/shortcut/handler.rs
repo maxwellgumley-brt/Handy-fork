@@ -34,10 +34,16 @@ pub fn handle_shortcut_event(
 ) {
     let settings = get_settings(app);
 
-    // Transcribe bindings are handled by the coordinator.
+    // Transcribe bindings are handled by the coordinator. The recording mode is a
+    // property of the fired binding (push-to-talk / toggle / auto-stop).
     if is_transcribe_binding(binding_id) {
         if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
-            coordinator.send_input(binding_id, hotkey_string, is_pressed, settings.push_to_talk);
+            let mode = settings
+                .bindings
+                .get(binding_id)
+                .map(|b| b.mode)
+                .unwrap_or_default();
+            coordinator.send_input(binding_id, hotkey_string, is_pressed, mode);
         } else {
             warn!("TranscriptionCoordinator is not initialized");
         }
