@@ -60,24 +60,40 @@
   animation: transcribing-pulse 1.5s infinite ease-in-out;
 }
 
-/* Live (streaming) partial transcript shown while recording. Clamps to the last
-   couple of lines so the newest words stay visible in the small overlay. */
+/* Enlarged overlay while a live streaming transcript is showing. Matches the
+   window size set by the `set_overlay_streaming` command (520 x 96). */
+.recording-overlay.streaming {
+  width: 520px;
+  height: 96px;
+  border-radius: 14px;
+}
+
+.recording-overlay.streaming .overlay-middle {
+  align-items: stretch;
+  overflow: hidden;
+}
+
+/* Live (streaming) partial transcript: a few lines, scrolls to the newest words. */
 .partial-transcript {
   color: white;
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 13px;
+  line-height: 1.45;
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  max-height: 32px;
-  max-width: 320px;
-  overflow: hidden;
-  text-align: center;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  width: 100%;
+  max-height: 84px;
+  overflow-y: auto;
+  text-align: left;
   white-space: normal;
   word-break: break-word;
   direction: ltr;
+  scroll-behavior: smooth;
+  padding: 0 4px;
+}
+
+.partial-transcript::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 @keyframes transcribing-pulse {

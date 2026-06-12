@@ -327,6 +327,7 @@ pub fn run(cli_args: CliArgs) {
 
     let specta_builder = Builder::<tauri::Wry>::new()
         .commands(collect_commands![
+            overlay::set_overlay_streaming,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::clear_binding,

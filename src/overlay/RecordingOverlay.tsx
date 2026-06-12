@@ -20,7 +20,30 @@ const RecordingOverlay: React.FC = () => {
   const [levels, setLevels] = useState<number[]>(Array(16).fill(0));
   const [partial, setPartial] = useState<string>("");
   const smoothedLevelsRef = useRef<number[]>(Array(16).fill(0));
+  const partialRef = useRef<HTMLDivElement>(null);
+  const wideRef = useRef(false);
   const direction = getLanguageDirection(i18n.language);
+
+  // Shrink the overlay back to the pill when the live transcript goes away.
+  const shrinkOverlay = () => {
+    if (wideRef.current) {
+      wideRef.current = false;
+      commands.setOverlayStreaming(false).catch(() => {});
+    }
+  };
+
+  // Enlarge for streaming + keep the newest words in view as text grows.
+  useEffect(() => {
+    const hasText = partial.trim().length > 0;
+    if (hasText && !wideRef.current) {
+      wideRef.current = true;
+      commands.setOverlayStreaming(true).catch(() => {});
+    }
+    if (hasText && partialRef.current) {
+      const el = partialRef.current;
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [partial]);
 
   useEffect(() => {
     const setupEventListeners = async () => {
@@ -32,12 +55,17 @@ const RecordingOverlay: React.FC = () => {
         setState(overlayState);
         setPartial(""); // reset live transcript for a new recording
         setIsVisible(true);
+        // Leaving the recording state (e.g. transcribing) → no more live text.
+        if (overlayState !== "recording") {
+          shrinkOverlay();
+        }
       });
 
       // Listen for hide-overlay event from Rust
       const unlistenHide = await listen("hide-overlay", () => {
         setIsVisible(false);
         setPartial("");
+        shrinkOverlay();
       });
 
       // Listen for live (streaming) partial transcript updates
@@ -85,13 +113,17 @@ const RecordingOverlay: React.FC = () => {
   return (
     <div
       dir={direction}
-      className={`recording-overlay ${isVisible ? "fade-in" : ""}`}
+      className={`recording-overlay ${isVisible ? "fade-in" : ""} ${
+        state === "recording" && partial.trim().length > 0 ? "streaming" : ""
+      }`}
     >
       <div className="overlay-left">{getIcon()}</div>
 
       <div className="overlay-middle">
         {state === "recording" && partial.trim().length > 0 && (
-          <div className="partial-transcript">{partial}</div>
+          <div className="partial-transcript" ref={partialRef}>
+            {partial}
+          </div>
         )}
         {state === "recording" && partial.trim().length === 0 && (
           <div className="bars-container">

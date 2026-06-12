@@ -34,6 +34,11 @@ tauri_panel! {
 const OVERLAY_WIDTH: f64 = 172.0;
 const OVERLAY_HEIGHT: f64 = 36.0;
 
+// Enlarged overlay used while a live streaming transcript is showing: ~3x wider
+// and tall enough for ~3 lines of text.
+const STREAM_OVERLAY_WIDTH: f64 = 520.0;
+const STREAM_OVERLAY_HEIGHT: f64 = 96.0;
+
 #[cfg(target_os = "macos")]
 const OVERLAY_TOP_OFFSET: f64 = 46.0;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -201,6 +206,17 @@ fn is_mouse_within_monitor(
 /// converts PhysicalPosition using the scale factor of the monitor the window
 /// is *currently* on, which is wrong when moving cross-monitor.
 fn calculate_overlay_position(app_handle: &AppHandle) -> Option<(f64, f64)> {
+    calculate_overlay_position_sized(app_handle, OVERLAY_WIDTH, OVERLAY_HEIGHT)
+}
+
+/// Position the overlay (centered horizontally, anchored top/bottom) for a given
+/// window size. Used so the enlarged streaming overlay stays centered and keeps
+/// its bottom edge in place as it grows.
+fn calculate_overlay_position_sized(
+    app_handle: &AppHandle,
+    width: f64,
+    height: f64,
+) -> Option<(f64, f64)> {
     let monitor = get_monitor_with_cursor(app_handle)?;
     let scale = monitor.scale_factor();
     let monitor_x = monitor.position().x as f64 / scale;
@@ -210,15 +226,35 @@ fn calculate_overlay_position(app_handle: &AppHandle) -> Option<(f64, f64)> {
 
     let settings = settings::get_settings(app_handle);
 
-    let x = monitor_x + (monitor_width - OVERLAY_WIDTH) / 2.0;
+    let x = monitor_x + (monitor_width - width) / 2.0;
     let y = match settings.overlay_position {
         OverlayPosition::Top => monitor_y + OVERLAY_TOP_OFFSET,
         OverlayPosition::Bottom | OverlayPosition::None => {
-            monitor_y + monitor_height - OVERLAY_HEIGHT - OVERLAY_BOTTOM_OFFSET
+            monitor_y + monitor_height - height - OVERLAY_BOTTOM_OFFSET
         }
     };
 
     Some((x, y))
+}
+
+/// Resize the recording overlay between its normal pill size and the enlarged
+/// streaming size (wider + taller for a multi-line live transcript), keeping it
+/// centered and anchored. Called from the overlay frontend.
+#[tauri::command]
+#[specta::specta]
+pub fn set_overlay_streaming(app: AppHandle, streaming: bool) {
+    let (width, height) = if streaming {
+        (STREAM_OVERLAY_WIDTH, STREAM_OVERLAY_HEIGHT)
+    } else {
+        (OVERLAY_WIDTH, OVERLAY_HEIGHT)
+    };
+
+    if let Some(window) = app.get_webview_window("recording_overlay") {
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
+        if let Some((x, y)) = calculate_overlay_position_sized(&app, width, height) {
+            let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
+        }
+    }
 }
 
 /// Creates the recording overlay window and keeps it hidden by default

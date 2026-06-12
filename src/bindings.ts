@@ -5,6 +5,14 @@
 
 
 export const commands = {
+/**
+ * Resize the recording overlay between its normal pill size and the enlarged
+ * streaming size (wider + taller for a multi-line live transcript), keeping it
+ * centered and anchored. Called from the overlay frontend.
+ */
+async setOverlayStreaming(streaming: boolean) : Promise<void> {
+    await TAURI_INVOKE("set_overlay_streaming", { streaming });
+},
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding", { id, binding }) };
