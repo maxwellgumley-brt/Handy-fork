@@ -15,7 +15,9 @@
 #>
 param([string]$cmd = "dev")
 
-$ErrorActionPreference = "Stop"
+# NOTE: do not set $ErrorActionPreference = "Stop" here — cargo/tauri write normal
+# progress to stderr, which PowerShell 5.1 would turn into a terminating error and
+# abort the build. We propagate bun's real exit code at the end instead.
 $artifactDir = "C:\Handy\target"
 
 # Run from the repo root so Tauri/Cargo configs resolve correctly.
@@ -36,3 +38,4 @@ if (-not (Test-Path "H:\")) {
 
 Write-Host "Running: bun tauri $cmd"
 bun tauri $cmd
+exit $LASTEXITCODE
