@@ -174,6 +174,57 @@ fn get_monitor_with_cursor(app_handle: &AppHandle) -> Option<tauri::Monitor> {
     app_handle.primary_monitor().ok().flatten()
 }
 
+/// On Windows, find the monitor containing the foreground (focused) window —
+/// i.e. the monitor where transcribed text will be inserted. Returns None on
+/// any failure so callers fall back to the cursor/primary monitor.
+///
+/// We use the focused window's center point (physical virtual-screen
+/// coordinates, matching `available_monitors()`) rather than the mouse cursor,
+/// because on a multi-monitor setup the cursor is often on a different display
+/// than the app being typed into.
+#[cfg(target_os = "windows")]
+fn get_monitor_with_foreground_window(app_handle: &AppHandle) -> Option<tauri::Monitor> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+
+    let (center_x, center_y) = unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        (
+            rect.left + (rect.right - rect.left) / 2,
+            rect.top + (rect.bottom - rect.top) / 2,
+        )
+    };
+
+    app_handle.available_monitors().ok()?.into_iter().find(|m| {
+        let pos = m.position();
+        let size = m.size();
+        center_x >= pos.x
+            && center_x < pos.x + size.width as i32
+            && center_y >= pos.y
+            && center_y < pos.y + size.height as i32
+    })
+}
+
+/// The monitor the overlay should appear on. On Windows we prefer the monitor of
+/// the focused window (where text is inserted); on failure, and on other
+/// platforms, fall back to the monitor under the mouse cursor (which itself
+/// falls back to the primary monitor).
+fn get_target_monitor(app_handle: &AppHandle) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = get_monitor_with_foreground_window(app_handle) {
+        return Some(monitor);
+    }
+
+    get_monitor_with_cursor(app_handle)
+}
+
 fn is_mouse_within_monitor(
     mouse_pos: (i32, i32),
     monitor_pos: &PhysicalPosition<i32>,
@@ -217,7 +268,7 @@ fn calculate_overlay_position_sized(
     width: f64,
     height: f64,
 ) -> Option<(f64, f64)> {
-    let monitor = get_monitor_with_cursor(app_handle)?;
+    let monitor = get_target_monitor(app_handle)?;
     let scale = monitor.scale_factor();
     let monitor_x = monitor.position().x as f64 / scale;
     let monitor_y = monitor.position().y as f64 / scale;
