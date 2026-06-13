@@ -502,10 +502,13 @@ fn default_selected_language() -> String {
 }
 
 fn default_overlay_position() -> OverlayPosition {
-    #[cfg(target_os = "linux")]
-    return OverlayPosition::None;
-    #[cfg(not(target_os = "linux"))]
-    return OverlayPosition::Bottom;
+    // Bottom on all platforms. Upstream defaulted Linux to None because the overlay
+    // is a GTK layer-shell window that doesn't render on compositors lacking
+    // wlr-layer-shell (e.g. GNOME). It works on KDE/wlroots, and the live streaming
+    // transcript preview is a core feature of this fork, so it's on by default; it
+    // falls back to a regular window where layer shell is unavailable. macOS/Windows
+    // were already Bottom, so this only changes Linux.
+    OverlayPosition::Bottom
 }
 
 fn default_debug_mode() -> bool {
