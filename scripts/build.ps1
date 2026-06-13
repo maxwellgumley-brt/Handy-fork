@@ -38,4 +38,35 @@ if (-not (Test-Path "H:\")) {
 
 Write-Host "Running: bun tauri $cmd"
 bun tauri $cmd
-exit $LASTEXITCODE
+$exitCode = $LASTEXITCODE   # capture immediately — the git calls below reset it
+
+# After a successful installer build, stamp the NSIS setup .exe with the build
+# date and short commit hash (e.g. Handy_0.8.3_x64-setup_2026-06-13_8fb77be.exe)
+# so each build is identifiable, and delete previously-stamped exes so the folder
+# doesn't accumulate stale installers. Only the setup .exe is stamped; the MSI is
+# overwritten in place by Tauri each build.
+if ($cmd -eq "build" -and $exitCode -eq 0) {
+  $nsisDir = Join-Path $artifactDir "release\bundle\nsis"
+
+  # Tauri writes the unstamped base name (Handy_<ver>_x64-setup.exe) each build.
+  $base = Get-ChildItem -Path $nsisDir -Filter "Handy_*_x64-setup.exe" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime | Select-Object -Last 1
+
+  if ($base) {
+    # Remove stamped exes from previous builds (base "-setup.exe" won't match).
+    Get-ChildItem -Path $nsisDir -Filter "Handy_*_x64-setup_*.exe" -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Item $_.FullName -Force; Write-Host "Removed old build: $($_.Name)" }
+
+    $date = Get-Date -Format "yyyy-MM-dd"
+    $shortHash = (git rev-parse --short HEAD 2>$null)
+    if (-not $shortHash) { $shortHash = "nogit" }
+
+    $stamped = $base.Name -replace '\.exe$', "_${date}_${shortHash}.exe"
+    Move-Item -Path $base.FullName -Destination (Join-Path $nsisDir $stamped) -Force
+    Write-Host "Stamped installer: $stamped"
+  } else {
+    Write-Warning "No NSIS setup .exe found to stamp in $nsisDir"
+  }
+}
+
+exit $exitCode
