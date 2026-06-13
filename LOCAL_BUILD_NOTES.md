@@ -84,6 +84,11 @@ LFS pointer files are present).
 ## Git / remotes
 
 - `origin` → upstream `cjpais/Handy` (for pulling updates).
-- `fork` → `http://192.168.10.10:3000/max/Handy-Fork.git` (your Gitea).
-- Credentials persist via Git Credential Manager (`credential.helper manager`).
+- `fork` → `http://m3.home.local:3000/max/Handy-Fork.git` (your Gitea).
+  - **Use the `m3.home.local` hostname, not the `192.168.10.10` IP.** The IP host
+    falls through to Git Credential Manager (which only had a stale refresh token →
+    auth failures). The hostname is configured in `~/.gitconfig` with
+    `credential.http://m3.home.local:3000.helper = store`, so it reuses the saved
+    plaintext credential in `~/.git-credentials` (`max@m3.home.local:3000`) — the
+    same one the other repos use. No reauthentication.
 - Push: `git push -u fork --all`.
