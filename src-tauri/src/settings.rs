@@ -210,9 +210,16 @@ impl Default for ModelUnloadTimeout {
 
 impl Default for PasteMethod {
     fn default() -> Self {
-        // Default to CtrlV for macOS and Windows, Direct for Linux
+        // Ctrl+V (clipboard paste) everywhere. On Linux this changed from `Direct`:
+        // synthesizing a keystroke per character is unreliable on Wayland (KWin
+        // exposes no virtual-keyboard protocol, so enigo falls back to X11/XTEST
+        // through XWayland and drops/corrupts characters — dropped capitals, case
+        // leaks). A single Ctrl+V transfers the text atomically via the clipboard,
+        // which is what battle-tested tools (password managers, espanso, autokey)
+        // and Handy issue #429 converge on. macOS/Windows were already CtrlV, so
+        // this only changes Linux behavior. Users can still opt into `Direct`.
         #[cfg(target_os = "linux")]
-        return PasteMethod::Direct;
+        return PasteMethod::CtrlV;
         #[cfg(not(target_os = "linux"))]
         return PasteMethod::CtrlV;
     }
