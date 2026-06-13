@@ -575,6 +575,39 @@ pub fn run(cli_args: CliArgs) {
                 let _ = crate::managers::transcription::get_available_accelerators();
             });
 
+            // Wake-from-sleep watchdog. Windows silently drops the low-level
+            // keyboard hook across suspend/resume, leaving global shortcuts dead
+            // until restart. There's no portable OS wake event we hook, so we
+            // poll a short interval and watch the WALL CLOCK: a gap far larger
+            // than the interval means the machine was suspended, so we re-arm the
+            // shortcut hooks. We use SystemTime (not Instant) because the
+            // monotonic clock (QPC) may not advance during S3 sleep, whereas the
+            // wall clock always does. Re-arming is harmless if it fires spuriously.
+            {
+                let wake_handle = app_handle.clone();
+                std::thread::spawn(move || {
+                    use std::time::{Duration, SystemTime};
+                    const INTERVAL: Duration = Duration::from_secs(5);
+                    // Ordinary scheduler jitter stays well under a second; a real
+                    // suspend leaves many seconds. 15s avoids false positives.
+                    const WAKE_GAP: Duration = Duration::from_secs(15);
+                    loop {
+                        let before = SystemTime::now();
+                        std::thread::sleep(INTERVAL);
+                        let elapsed = SystemTime::now()
+                            .duration_since(before)
+                            .unwrap_or(INTERVAL);
+                        if elapsed > WAKE_GAP {
+                            log::info!(
+                                "Detected {}s wall-clock gap (likely sleep/resume); re-arming shortcuts",
+                                elapsed.as_secs()
+                            );
+                            crate::shortcut::rearm_shortcuts(&wake_handle);
+                        }
+                    }
+                });
+            }
+
             // Hide tray icon if --no-tray was passed
             if cli_args.no_tray {
                 tray::set_tray_visibility(&app_handle, false);

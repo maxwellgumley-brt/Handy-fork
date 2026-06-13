@@ -56,6 +56,30 @@ pub fn init_shortcuts(app: &AppHandle) {
     }
 }
 
+/// Re-arm global shortcuts after the system wakes from sleep.
+///
+/// Windows silently drops low-level keyboard hooks across suspend/resume, which
+/// leaves the listener alive but no longer receiving keys. For HandyKeys we
+/// recreate the manager (the only way to reinstall the hook); for the Tauri
+/// plugin we unregister and re-register all shortcuts. Safe to call spuriously.
+pub fn rearm_shortcuts(app: &AppHandle) {
+    let implementation = get_settings(app).keyboard_implementation;
+    match implementation {
+        KeyboardImplementation::HandyKeys => {
+            if let Err(e) = handy_keys::reinit_shortcuts(app) {
+                error!("Failed to re-arm handy-keys shortcuts after wake: {}", e);
+            } else {
+                info!("Re-armed handy-keys shortcuts after wake");
+            }
+        }
+        KeyboardImplementation::Tauri => {
+            unregister_all_shortcuts(app, implementation);
+            register_all_shortcuts_for_implementation(app, implementation);
+            info!("Re-registered Tauri shortcuts after wake");
+        }
+    }
+}
+
 /// Register the cancel shortcut (called when recording starts)
 pub fn register_cancel_shortcut(app: &AppHandle) {
     let settings = get_settings(app);

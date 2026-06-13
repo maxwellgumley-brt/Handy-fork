@@ -53,6 +53,12 @@ enum ManagerCommand {
         binding_id: String,
         response: Sender<Result<(), String>>,
     },
+    /// Recreate the underlying HotkeyManager and re-register all current
+    /// hotkeys. Needed after the OS drops the low-level keyboard hook (e.g.
+    /// across sleep/resume on Windows), which leaves the manager alive but deaf.
+    Reinit {
+        response: Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -110,8 +116,9 @@ impl HandyKeysState {
     fn manager_thread(cmd_rx: Receiver<ManagerCommand>, app: AppHandle) {
         info!("handy-keys manager thread started");
 
-        // Create the HotkeyManager in this thread
-        let manager = match HotkeyManager::new_with_blocking() {
+        // Create the HotkeyManager in this thread. Mutable so it can be
+        // recreated on Reinit (the only way to re-arm a dropped OS hook).
+        let mut manager = match HotkeyManager::new_with_blocking() {
             Ok(m) => m,
             Err(e) => {
                 error!("Failed to create HotkeyManager: {}", e);
@@ -163,6 +170,49 @@ impl HandyKeysState {
                             &mut hotkey_to_binding,
                             &binding_id,
                         );
+                        let _ = response.send(result);
+                    }
+                    ManagerCommand::Reinit { response } => {
+                        // Snapshot what's currently registered (the old HotkeyIds
+                        // belong to the manager we're about to drop).
+                        let current: Vec<(String, String)> = hotkey_to_binding
+                            .values()
+                            .map(|(binding_id, hotkey_string)| {
+                                (binding_id.clone(), hotkey_string.clone())
+                            })
+                            .collect();
+
+                        // Recreate the manager — this installs a fresh OS hook.
+                        let result = match HotkeyManager::new_with_blocking() {
+                            Ok(m) => {
+                                manager = m;
+                                binding_to_hotkey.clear();
+                                hotkey_to_binding.clear();
+                                for (binding_id, hotkey_string) in &current {
+                                    if let Err(e) = Self::do_register(
+                                        &manager,
+                                        &mut binding_to_hotkey,
+                                        &mut hotkey_to_binding,
+                                        binding_id,
+                                        hotkey_string,
+                                    ) {
+                                        error!(
+                                            "Reinit: failed to re-register '{}' ({}): {}",
+                                            binding_id, hotkey_string, e
+                                        );
+                                    }
+                                }
+                                info!(
+                                    "handy-keys manager recreated, re-registered {} hotkey(s)",
+                                    current.len()
+                                );
+                                Ok(())
+                            }
+                            Err(e) => {
+                                error!("Reinit: failed to recreate HotkeyManager: {}", e);
+                                Err(format!("Failed to recreate HotkeyManager: {}", e))
+                            }
+                        };
                         let _ = response.send(result);
                     }
                     ManagerCommand::Shutdown => {
@@ -257,6 +307,20 @@ impl HandyKeysState {
 
         rx.recv()
             .map_err(|_| "Failed to receive unregister response")?
+    }
+
+    /// Recreate the underlying HotkeyManager and re-register all current
+    /// hotkeys. Used to re-arm the OS keyboard hook after it is dropped on
+    /// sleep/resume.
+    pub fn reinit(&self) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.command_sender
+            .lock()
+            .map_err(|_| "Failed to lock command_sender")?
+            .send(ManagerCommand::Reinit { response: tx })
+            .map_err(|_| "Failed to send reinit command")?;
+
+        rx.recv().map_err(|_| "Failed to receive reinit response")?
     }
 
     /// Start recording mode for a specific binding
@@ -521,6 +585,15 @@ pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<
         .try_state::<HandyKeysState>()
         .ok_or("HandyKeysState not initialized")?;
     state.unregister(&binding)
+}
+
+/// Re-arm the keyboard hook by recreating the HotkeyManager. No-op if HandyKeys
+/// isn't initialized (e.g. before onboarding completes).
+pub fn reinit_shortcuts(app: &AppHandle) -> Result<(), String> {
+    match app.try_state::<HandyKeysState>() {
+        Some(state) => state.reinit(),
+        None => Ok(()),
+    }
 }
 
 /// Start key recording mode
