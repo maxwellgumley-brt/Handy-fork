@@ -168,6 +168,28 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         app_handle.clone(),
     ));
 
+    // Eagerly preload the selected model in the background so the live streaming
+    // session is ready on the FIRST recording. Otherwise the model only starts
+    // loading when recording begins (see actions.rs `initiate_model_load`), so the
+    // first recording races ahead of the load: `streaming_handle()` is still None,
+    // it falls back to batch mode, and no live transcript appears in the overlay
+    // (it works from the second recording on, once the model is resident). This is
+    // especially noticeable with autostart + start-hidden, where the app sits in
+    // the tray for a long time before first use. Skipped when unload is set to
+    // "Immediately" (load-on-demand by design) or the model isn't downloaded yet.
+    {
+        let settings = settings::get_settings(app_handle);
+        if settings.model_unload_timeout != settings::ModelUnloadTimeout::Immediately {
+            let downloaded = model_manager
+                .get_model_info(&settings.selected_model)
+                .map(|info| info.is_downloaded)
+                .unwrap_or(false);
+            if downloaded {
+                transcription_manager.initiate_model_load();
+            }
+        }
+    }
+
     // Note: Shortcuts are NOT initialized here.
     // The frontend is responsible for calling the `initialize_shortcuts` command
     // after permissions are confirmed (on macOS) or after onboarding completes.
