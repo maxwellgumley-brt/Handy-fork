@@ -529,7 +529,23 @@ pub fn run(cli_args: CliArgs) {
                 win_builder = win_builder.data_directory(data_dir.join("webview"));
             }
 
-            win_builder.build()?;
+            #[allow(unused_variables)]
+            let main_window = win_builder.build()?;
+
+            // On Linux/Wayland (especially KDE), Tauri installs a custom GTK
+            // client-side titlebar whose buttons (close/minimize/maximize) silently
+            // ignore clicks — a known wry/GTK input-region bug (tauri#13440, #12685).
+            // Removing the custom titlebar lets the compositor (KWin) provide its own
+            // server-side decorations, which receive clicks correctly. This keeps the
+            // window a native Wayland client, so it does not affect the gtk-layer-shell
+            // overlay (which requires native Wayland).
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::GtkWindowExt;
+                if let Ok(gtk_window) = main_window.gtk_window() {
+                    gtk_window.set_titlebar(None::<&gtk::Widget>);
+                }
+            }
 
             let mut settings = get_settings(&app.handle());
 
