@@ -11,6 +11,7 @@ mod input;
 mod llm_client;
 mod managers;
 mod overlay;
+mod power_watch;
 pub mod portable;
 mod settings;
 mod shortcut;
@@ -629,6 +630,12 @@ pub fn run(cli_args: CliArgs) {
                     }
                 });
             }
+
+            // Event-driven re-arm: re-install the global shortcut hook the instant
+            // Windows resumes from sleep or the session unlocks (the watchdog above
+            // is only a backstop — it misses Modern Standby, which has no wall-clock
+            // gap to detect). No-op off Windows.
+            power_watch::start(app_handle.clone());
 
             // Hide tray icon if --no-tray was passed
             if cli_args.no_tray {
