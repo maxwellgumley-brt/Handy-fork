@@ -138,6 +138,31 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
     false
 }
 
+/// Re-initialize volatile resources after the system resumes from sleep.
+///
+/// The loaded model's GPU context (DirectML on Windows, Vulkan elsewhere) can be
+/// invalidated across suspend: the engine object survives — so the app still
+/// believes the model is loaded — but inference then fails silently (recording
+/// starts and the overlay shows, yet there's no live transcript and an empty
+/// result) until the app is restarted. Drop the stale engine and reload it fresh.
+///
+/// The reload runs in the background. A recording started before it finishes
+/// falls back to the batch path (which waits for the load to complete), so that
+/// first post-wake recording still produces correct text — just without the live
+/// overlay. No-op when no model was resident (e.g. unload set to "Immediately").
+pub fn reinitialize_after_resume(app: &AppHandle) {
+    let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
+    if tm.is_model_loaded() {
+        log::info!("system resume: reloading model (its GPU context may be stale after sleep)");
+        if let Err(e) = tm.unload_model() {
+            log::warn!("system resume: model unload failed: {e}");
+        }
+        tm.initiate_model_load();
+    } else {
+        log::debug!("system resume: no model resident; nothing to reload");
+    }
+}
+
 fn initialize_core_logic(app_handle: &AppHandle) {
     // Note: Enigo (keyboard/mouse simulation) is NOT initialized here.
     // The frontend is responsible for calling the `initialize_enigo` command

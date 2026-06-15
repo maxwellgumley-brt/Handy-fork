@@ -122,13 +122,18 @@ unsafe extern "system" fn wndproc(
         WM_POWERBROADCAST => {
             let event = wparam.0 as u32;
             if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
-                rearm(hwnd, "power resume");
+                // Real sleep/wake: re-arm shortcuts AND reload the model — its GPU
+                // context may have been invalidated while suspended.
+                on_wake(hwnd, "power resume", true);
             }
             LRESULT(1) // TRUE — grant/ack the broadcast
         }
         WM_WTSSESSION_CHANGE => {
             if wparam.0 as u32 == WTS_SESSION_UNLOCK {
-                rearm(hwnd, "session unlock");
+                // Lock/unlock without sleep: the GPU is fine, so only re-arm the
+                // shortcut hook (a 2.4 GB model reload on every unlock would be
+                // wasteful, and lock/unlock is frequent).
+                on_wake(hwnd, "session unlock", false);
             }
             LRESULT(0)
         }
@@ -137,7 +142,7 @@ unsafe extern "system" fn wndproc(
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn rearm(hwnd: windows::Win32::Foundation::HWND, reason: &str) {
+unsafe fn on_wake(hwnd: windows::Win32::Foundation::HWND, reason: &str, reload_model: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWLP_USERDATA};
 
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const AppHandle;
@@ -147,4 +152,7 @@ unsafe fn rearm(hwnd: windows::Win32::Foundation::HWND, reason: &str) {
     let app = &*ptr;
     log::info!("power_watch: {reason} detected; re-arming global shortcuts");
     crate::shortcut::rearm_shortcuts(app);
+    if reload_model {
+        crate::reinitialize_after_resume(app);
+    }
 }
