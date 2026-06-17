@@ -11,8 +11,8 @@ mod input;
 mod llm_client;
 mod managers;
 mod overlay;
-mod power_watch;
 pub mod portable;
+mod power_watch;
 mod settings;
 mod shortcut;
 mod signal_handle;
@@ -138,6 +138,11 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
     false
 }
 
+/// One-shot flag: when set, the next paste also presses the auto-submit key
+/// (to "send"). Set by the coordinator when the Finish key is pressed again
+/// during processing (the double-tap), read and cleared by the paste path.
+pub struct AutoSubmitOverride(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
 /// Note that the system resumed from sleep. We do NOT reload the model here:
 /// the loaded engine's GPU context may be stale after suspend, but the GPU is
 /// also unstable in the seconds right after wake — rebuilding the inference
@@ -202,6 +207,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(managers::streaming::StreamingSession::new(
         app_handle.clone(),
     ));
+    app_handle.manage(AutoSubmitOverride(std::sync::Arc::new(
+        std::sync::atomic::AtomicBool::new(false),
+    )));
 
     // Eagerly preload the selected model in the background so the live streaming
     // session is ready on the FIRST recording. Otherwise the model only starts
@@ -409,6 +417,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_clipboard_handling_setting,
             shortcut::change_auto_submit_setting,
             shortcut::change_auto_submit_key_setting,
+            shortcut::change_double_tap_enter_to_send_setting,
             shortcut::change_post_process_enabled_setting,
             shortcut::change_experimental_enabled_setting,
             shortcut::change_post_process_base_url_setting,

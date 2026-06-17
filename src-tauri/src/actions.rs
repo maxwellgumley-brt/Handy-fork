@@ -509,6 +509,13 @@ impl ShortcutAction for TranscribeAction {
             }
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
+            // Register the Finish key (default Enter) for the duration of this
+            // recording. Clear any stale auto-submit override so a previous
+            // double-tap can't leak into this recording.
+            shortcut::register_finish_shortcut(app);
+            if let Some(o) = app.try_state::<crate::AutoSubmitOverride>() {
+                o.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
@@ -541,6 +548,12 @@ impl ShortcutAction for TranscribeAction {
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         // Unregister the cancel shortcut when transcription stops
         shortcut::unregister_cancel_shortcut(app);
+        // The Finish key normally stays registered through processing so a
+        // double-tap can request auto-submit. When that's disabled, release it
+        // now so Enter pressed during processing reaches the app instead.
+        if !get_settings(app).double_tap_enter_to_send {
+            shortcut::unregister_finish_shortcut(app);
+        }
 
         let stop_time = Instant::now();
         debug!("TranscribeAction::stop called for binding: {}", binding_id);
@@ -731,6 +744,23 @@ impl ShortcutAction for CancelAction {
     }
 }
 
+// Finish Action — ends the current recording immediately (or, if pressed again
+// during processing, flags this transcription to auto-submit). Routed through the
+// coordinator so the recording/processing stage decides what the press means.
+struct FinishAction;
+
+impl ShortcutAction for FinishAction {
+    fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+            coordinator.notify_finish();
+        }
+    }
+
+    fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        // Nothing to do on release.
+    }
+}
+
 // Test Action
 struct TestAction;
 
@@ -784,6 +814,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     map.insert(
         "cancel".to_string(),
         Arc::new(CancelAction) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "finish".to_string(),
+        Arc::new(FinishAction) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "test".to_string(),

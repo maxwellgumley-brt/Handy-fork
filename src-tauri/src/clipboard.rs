@@ -646,7 +646,14 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
         }
     }
 
-    if should_send_auto_submit(settings.auto_submit, paste_method) {
+    // A Finish-key double-tap during processing sets a one-shot override that
+    // forces auto-submit for just this paste (read-and-clear it here).
+    let force_submit = app_handle
+        .try_state::<crate::AutoSubmitOverride>()
+        .map_or(false, |o| {
+            o.0.swap(false, std::sync::atomic::Ordering::SeqCst)
+        });
+    if should_send_auto_submit(settings.auto_submit || force_submit, paste_method) {
         std::thread::sleep(Duration::from_millis(50));
         send_return_key(&mut enigo, settings.auto_submit_key)?;
     }

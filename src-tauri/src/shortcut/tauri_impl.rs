@@ -20,8 +20,8 @@ pub fn init_shortcuts(app: &AppHandle) {
 
     // Register all default shortcuts, applying user customizations
     for (id, default_binding) in default_bindings {
-        if id == "cancel" {
-            continue; // Skip cancel shortcut, it will be registered dynamically
+        if super::is_dynamic_binding(&id) {
+            continue; // cancel/finish are registered dynamically while recording
         }
         // Skip post-processing shortcut when the feature is disabled
         if id == "transcribe_with_post_process" && !user_settings.post_process_enabled {
@@ -197,6 +197,45 @@ pub fn unregister_cancel_shortcut(app: &AppHandle) {
             if let Some(cancel_binding) = get_settings(&app_clone).bindings.get("cancel").cloned() {
                 // We ignore errors here as it might already be unregistered
                 let _ = unregister_shortcut(&app_clone, cancel_binding);
+            }
+        });
+    }
+}
+
+/// Register the finish shortcut (called when recording starts)
+pub fn register_finish_shortcut(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(b) = get_settings(&app_clone).bindings.get("finish").cloned() {
+                if b.current_binding.trim().is_empty() {
+                    return;
+                }
+                if let Err(e) = register_shortcut(&app_clone, b) {
+                    error!("Failed to register finish shortcut: {}", e);
+                }
+            }
+        });
+    }
+}
+
+/// Unregister the finish shortcut (called when processing finishes/cancels)
+pub fn unregister_finish_shortcut(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(b) = get_settings(&app_clone).bindings.get("finish").cloned() {
+                let _ = unregister_shortcut(&app_clone, b);
             }
         });
     }

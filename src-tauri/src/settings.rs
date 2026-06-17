@@ -428,6 +428,10 @@ pub struct AppSettings {
     pub auto_submit: bool,
     #[serde(default)]
     pub auto_submit_key: AutoSubmitKey,
+    /// When true, a second press of the Finish key before processing completes
+    /// (a double-tap) also sends (presses the auto-submit key after pasting).
+    #[serde(default = "default_double_tap_enter_to_send")]
+    pub double_tap_enter_to_send: bool,
     #[serde(default = "default_post_process_enabled")]
     pub post_process_enabled: bool,
     #[serde(default = "default_post_process_provider_id")]
@@ -533,6 +537,10 @@ fn default_paste_delay_ms() -> u64 {
 
 fn default_auto_submit() -> bool {
     false
+}
+
+fn default_double_tap_enter_to_send() -> bool {
+    true
 }
 
 fn default_history_limit() -> usize {
@@ -895,6 +903,24 @@ pub fn get_default_settings() -> AppSettings {
             mode: RecordingMode::default(),
         },
     );
+    // Finish key: registered only while recording (and briefly through
+    // processing), like cancel — but instead of discarding, it ends the recording
+    // immediately and transcribes. A second press before processing finishes (a
+    // double-tap) also auto-submits. Default Enter.
+    bindings.insert(
+        "finish".to_string(),
+        ShortcutBinding {
+            id: "finish".to_string(),
+            name: "Finish / send".to_string(),
+            description:
+                "Ends recording immediately instead of waiting for silence. Double-tap to also send."
+                    .to_string(),
+            // Keypad Enter by default so the main Enter stays free during recording.
+            default_binding: "keypadenter".to_string(),
+            current_binding: "keypadenter".to_string(),
+            mode: RecordingMode::default(),
+        },
+    );
 
     AppSettings {
         bindings,
@@ -925,6 +951,7 @@ pub fn get_default_settings() -> AppSettings {
         clipboard_handling: ClipboardHandling::default(),
         auto_submit: default_auto_submit(),
         auto_submit_key: AutoSubmitKey::default(),
+        double_tap_enter_to_send: default_double_tap_enter_to_send(),
         post_process_enabled: default_post_process_enabled(),
         post_process_provider_id: default_post_process_provider_id(),
         post_process_providers: default_post_process_providers(),

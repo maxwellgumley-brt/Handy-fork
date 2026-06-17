@@ -98,6 +98,29 @@ pub fn unregister_cancel_shortcut(app: &AppHandle) {
     }
 }
 
+/// Register the finish shortcut (called when recording starts)
+pub fn register_finish_shortcut(app: &AppHandle) {
+    match get_settings(app).keyboard_implementation {
+        KeyboardImplementation::Tauri => tauri_impl::register_finish_shortcut(app),
+        KeyboardImplementation::HandyKeys => handy_keys::register_finish_shortcut(app),
+    }
+}
+
+/// Unregister the finish shortcut (called when processing finishes/cancels)
+pub fn unregister_finish_shortcut(app: &AppHandle) {
+    match get_settings(app).keyboard_implementation {
+        KeyboardImplementation::Tauri => tauri_impl::unregister_finish_shortcut(app),
+        KeyboardImplementation::HandyKeys => handy_keys::unregister_finish_shortcut(app),
+    }
+}
+
+/// Bindings that are NOT registered globally at startup but dynamically while a
+/// recording is in progress (cancel, finish). They're skipped by the init and
+/// bulk register/unregister paths.
+fn is_dynamic_binding(id: &str) -> bool {
+    id == "cancel" || id == "finish"
+}
+
 /// Register a shortcut using the appropriate implementation
 pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
     let settings = get_settings(app);
@@ -168,9 +191,9 @@ pub fn change_binding(
         }
     };
 
-    // If this is the cancel binding, just update the settings and return
-    // It's managed dynamically, so we don't register/unregister here
-    if id == "cancel" {
+    // Dynamically-managed bindings (cancel, finish): just update the stored key
+    // and return — they're registered/unregistered around recording, not here.
+    if is_dynamic_binding(&id) {
         if let Some(mut b) = settings.bindings.get(&id).cloned() {
             b.current_binding = binding;
             settings.bindings.insert(id.clone(), b.clone());
@@ -420,8 +443,8 @@ fn unregister_all_shortcuts(app: &AppHandle, implementation: KeyboardImplementat
     let bindings = settings::get_bindings(app);
 
     for (id, binding) in bindings {
-        // Skip cancel shortcut as it's dynamically registered
-        if id == "cancel" {
+        // Skip dynamically-registered shortcuts (cancel, finish)
+        if is_dynamic_binding(&id) {
             continue;
         }
 
@@ -449,8 +472,8 @@ fn register_all_shortcuts_for_implementation(
     let mut current_settings = settings::get_settings(app);
 
     for (id, default_binding) in &default_bindings {
-        // Skip cancel shortcut as it's dynamically registered
-        if id == "cancel" {
+        // Skip dynamically-registered shortcuts (cancel, finish)
+        if is_dynamic_binding(&id) {
             continue;
         }
 
@@ -848,6 +871,18 @@ pub fn change_clipboard_handling_setting(app: AppHandle, handling: String) -> Re
 pub fn change_auto_submit_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.auto_submit = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_double_tap_enter_to_send_setting(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.double_tap_enter_to_send = enabled;
     settings::write_settings(&app, settings);
     Ok(())
 }

@@ -1,6 +1,6 @@
 use crate::actions::ACTION_MAP;
 use crate::managers::audio::AudioRecordingManager;
-use crate::settings::RecordingMode;
+use crate::settings::{get_settings, RecordingMode};
 use log::{debug, error, warn};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -26,6 +26,9 @@ enum Command {
     AutoStop {
         binding_id: String,
     },
+    /// Posted by the Finish key (default Enter). While recording: end now and
+    /// transcribe. While processing (a double-tap): also auto-submit afterwards.
+    Finish,
     Cancel {
         recording_was_active: bool,
     },
@@ -174,6 +177,26 @@ impl TranscriptionCoordinator {
                             auto_finish = false;
                             press_start = None;
                         }
+                        Command::Finish => match &stage {
+                            // First press while recording: end now and transcribe.
+                            Stage::Recording(id) => {
+                                let bid = id.clone();
+                                debug!("Finish key: ending recording '{bid}' now");
+                                stop(&app, &mut stage, &bid, &bid);
+                                auto_finish = false;
+                                press_start = None;
+                            }
+                            // Second press during processing (double-tap): also send.
+                            Stage::Processing => {
+                                if get_settings(&app).double_tap_enter_to_send {
+                                    if let Some(o) = app.try_state::<crate::AutoSubmitOverride>() {
+                                        o.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        debug!("Finish double-tap: will auto-submit after paste");
+                                    }
+                                }
+                            }
+                            Stage::Idle => {}
+                        },
                         Command::Cancel {
                             recording_was_active,
                         } => {
@@ -185,11 +208,13 @@ impl TranscriptionCoordinator {
                             }
                             auto_finish = false;
                             press_start = None;
+                            crate::shortcut::unregister_finish_shortcut(&app);
                         }
                         Command::ProcessingFinished => {
                             stage = Stage::Idle;
                             auto_finish = false;
                             press_start = None;
+                            crate::shortcut::unregister_finish_shortcut(&app);
                         }
                     }
                 }
@@ -236,6 +261,14 @@ impl TranscriptionCoordinator {
             })
             .is_err()
         {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Request that the current recording finish now (Finish key pressed), or —
+    /// if already processing — that this transcription also auto-submit.
+    pub fn notify_finish(&self) {
+        if self.tx.send(Command::Finish).is_err() {
             warn!("Transcription coordinator channel closed");
         }
     }
