@@ -138,29 +138,38 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
     false
 }
 
-/// Re-initialize volatile resources after the system resumes from sleep.
+/// Note that the system resumed from sleep. We do NOT reload the model here:
+/// the loaded engine's GPU context may be stale after suspend, but the GPU is
+/// also unstable in the seconds right after wake — rebuilding the inference
+/// session on it then can hang the GPU (a TDR crash). Instead we just flag it,
+/// and the reload happens lazily on the next recording (see
+/// `reinitialize_after_resume`), by which point the GPU has settled.
+pub fn note_system_resume(app: &AppHandle) {
+    let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
+    tm.mark_resume_pending();
+    log::info!("system resume noted; model will be reloaded on the next recording");
+}
+
+/// Reload the model fresh because the system resumed since it was last loaded.
+/// Called at the *first recording after wake* (not on the resume event itself).
 ///
-/// The loaded model's GPU context (DirectML on Windows, Vulkan elsewhere) can be
-/// invalidated across suspend: the engine object survives — so the app still
-/// believes the model is loaded — but inference then fails silently (recording
-/// starts and the overlay shows, yet there's no live transcript and an empty
-/// result) until the app is restarted. Drop the stale engine and reload it fresh.
+/// The loaded engine's GPU context (DirectML/Vulkan) is invalidated across
+/// suspend: the engine object survives — so the app still believes the model is
+/// loaded — but inference then fails silently, or worse, hangs the GPU. Dropping
+/// and reloading on a now-settled GPU restores it.
 ///
-/// The reload runs in the background. A recording started before it finishes
-/// falls back to the batch path (which waits for the load to complete), so that
-/// first post-wake recording still produces correct text — just without the live
-/// overlay. No-op when no model was resident (e.g. unload set to "Immediately").
+/// The reload runs in the background; this recording falls back to the batch
+/// path (which waits for the load), so it still produces correct text — just
+/// without the live overlay. No-op when no model is resident.
 pub fn reinitialize_after_resume(app: &AppHandle) {
     let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
     if tm.is_model_loaded() {
-        log::info!("system resume: reloading model (its GPU context may be stale after sleep)");
+        log::info!("first recording since resume: reloading model fresh on a settled GPU");
         if let Err(e) = tm.unload_model() {
-            log::warn!("system resume: model unload failed: {e}");
+            log::warn!("resume reload: model unload failed: {e}");
         }
-        tm.initiate_model_load();
-    } else {
-        log::debug!("system resume: no model resident; nothing to reload");
     }
+    tm.initiate_model_load();
 }
 
 fn initialize_core_logic(app_handle: &AppHandle) {

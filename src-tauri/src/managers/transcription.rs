@@ -77,6 +77,11 @@ pub struct TranscriptionManager {
     watcher_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
     is_loading: Arc<Mutex<bool>>,
     loading_condvar: Arc<Condvar>,
+    /// Set when the system resumes from sleep: the loaded engine's GPU context
+    /// may be stale, so the model must be reloaded before its next use. The
+    /// reload is deferred to the first recording (when the GPU has settled)
+    /// rather than done on resume (when rebuilding on the GPU can hang it).
+    resume_pending: Arc<AtomicBool>,
 }
 
 impl TranscriptionManager {
@@ -91,6 +96,7 @@ impl TranscriptionManager {
             watcher_handle: Arc::new(Mutex::new(None)),
             is_loading: Arc::new(Mutex::new(false)),
             loading_condvar: Arc::new(Condvar::new()),
+            resume_pending: Arc::new(AtomicBool::new(false)),
         };
 
         // Start the idle watcher
@@ -178,6 +184,18 @@ impl TranscriptionManager {
     pub fn is_model_loaded(&self) -> bool {
         let engine = self.lock_engine();
         engine.is_some()
+    }
+
+    /// Mark that the system just resumed from sleep, so the next use of the model
+    /// should reload it first (its GPU context may be stale).
+    pub fn mark_resume_pending(&self) {
+        self.resume_pending.store(true, Ordering::SeqCst);
+    }
+
+    /// Atomically read and clear the resume flag. Returns true if a resume has
+    /// occurred since the last load (i.e. the model should be reloaded now).
+    pub fn take_resume_pending(&self) -> bool {
+        self.resume_pending.swap(false, Ordering::SeqCst)
     }
 
     /// If the currently-loaded engine is the streaming Parakeet model, return a

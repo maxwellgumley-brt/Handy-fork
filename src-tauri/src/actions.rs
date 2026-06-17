@@ -416,8 +416,15 @@ impl ShortcutAction for TranscribeAction {
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
 
-        // Load ASR model and VAD model in parallel
-        tm.initiate_model_load();
+        // Load ASR model and VAD model in parallel. If the system resumed from
+        // sleep since the model was loaded, its GPU context is stale — reload it
+        // fresh now (the GPU has settled by this first activation) rather than on
+        // the resume event itself, where rebuilding on the GPU can hang it (TDR).
+        if tm.take_resume_pending() {
+            crate::reinitialize_after_resume(app);
+        } else {
+            tm.initiate_model_load();
+        }
         let rm_clone = Arc::clone(&rm);
         std::thread::spawn(move || {
             if let Err(e) = rm_clone.preload_vad() {

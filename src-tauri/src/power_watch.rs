@@ -153,6 +153,9 @@ unsafe fn on_wake(hwnd: windows::Win32::Foundation::HWND, reason: &str, reload_m
     log::info!("power_watch: {reason} detected; re-arming global shortcuts");
     crate::shortcut::rearm_shortcuts(app);
     if reload_model {
-        crate::reinitialize_after_resume(app);
+        // Flag the model for reload on the next recording — do NOT reload now,
+        // while the GPU is still unstable right after wake (rebuilding on it can
+        // hang the GPU). The deferred reload happens in actions.rs at first use.
+        crate::note_system_resume(app);
     }
 }
