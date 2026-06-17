@@ -65,8 +65,34 @@ impl StreamingTranscriber {
 fn exec_config() -> Option<ExecutionConfig> {
     #[cfg(target_os = "windows")]
     {
+        use ort::ep::directml::{DeviceFilter, PerformancePreference};
+        use ort::ep::{DirectML, CPU};
         use parakeet_rs::ExecutionProvider;
-        Some(ExecutionConfig::new().with_execution_provider(ExecutionProvider::DirectML))
+
+        // parakeet-rs's built-in DirectML path uses the *default* adapter, which
+        // on a hybrid machine (e.g. a weak iGPU + a discrete GPU) can land on the
+        // wrong, low-VRAM GPU and is a prime cause of GPU hangs (TDR). Instead we
+        // set the provider to Cpu (so parakeet registers no GPU EP) and register
+        // DirectML ourselves, explicitly asking for the high-performance discrete
+        // GPU — the same mechanism games use (DXGI high-performance preference).
+        Some(
+            ExecutionConfig::new()
+                .with_execution_provider(ExecutionProvider::Cpu)
+                .with_custom_configure(|builder| {
+                    // with_execution_providers returns Result<_, Error<SessionBuilder>>
+                    // (the error carries the builder for recovery); map it to the
+                    // plain ort::Result the configure hook expects.
+                    builder
+                        .with_execution_providers([
+                            DirectML::default()
+                                .with_device_filter(DeviceFilter::Gpu)
+                                .with_performance_preference(PerformancePreference::HighPerformance)
+                                .build(),
+                            CPU::default().build().error_on_failure(),
+                        ])
+                        .map_err(ort::Error::from)
+                }),
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
