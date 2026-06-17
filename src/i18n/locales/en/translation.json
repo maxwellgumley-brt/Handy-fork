@@ -182,6 +182,10 @@
           "transcribe_with_post_process": {
             "name": "Post-Processing Hotkey",
             "description": "Optional: A dedicated hotkey that always applies AI post-processing to your transcription."
+          },
+          "finish": {
+            "name": "Finish / send",
+            "description": "While recording, ends it immediately instead of waiting for silence. Double-tap to also send."
           }
         },
         "errors": {
@@ -209,6 +213,10 @@
       "autoStopSilence": {
         "label": "Auto-finish silence",
         "description": "In push-to-talk, a quick tap records hands-free until this much silence passes after you stop speaking."
+      },
+      "doubleTapEnterToSend": {
+        "label": "Double-tap Finish to send",
+        "description": "Double-tapping the Finish key sends the message (presses the auto-submit key) after the text is inserted, so you don't have to wait for transcription to complete."
       }
     },
     "models": {

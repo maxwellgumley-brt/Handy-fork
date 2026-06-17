@@ -6,6 +6,7 @@ import { ShortcutInput } from "../ShortcutInput";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { OutputDeviceSelector } from "../OutputDeviceSelector";
 import { AutoStopSilence } from "../AutoStopSilence";
+import { DoubleTapEnterToSend } from "../DoubleTapEnterToSend";
 import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
@@ -34,7 +35,11 @@ export const GeneralSettings: React.FC = () => {
         <ShortcutInput shortcutId="transcribe_toggle" grouped={true} />
         <AutoStopSilence descriptionMode="tooltip" grouped={true} />
         {!isLinux && needsCancel && (
-          <ShortcutInput shortcutId="cancel" grouped={true} />
+          <>
+            <ShortcutInput shortcutId="cancel" grouped={true} />
+            <ShortcutInput shortcutId="finish" grouped={true} />
+            <DoubleTapEnterToSend descriptionMode="tooltip" grouped={true} />
+          </>
         )}
       </SettingsGroup>
       <ModelSettingsCard />
