@@ -215,6 +215,21 @@ impl TranscriptionCoordinator {
                             auto_finish = false;
                             press_start = None;
                             crate::shortcut::unregister_finish_shortcut(&app);
+                            // If the post-resume GPU probe has cleared the cooldown
+                            // but the model is still on CPU, upgrade it to GPU now —
+                            // between recordings — so the next one streams on GPU
+                            // without a mid-recording reload (no batch-only gap).
+                            if !crate::managers::streaming::in_resume_cooldown() {
+                                if let Some(tm) = app.try_state::<Arc<
+                                    crate::managers::transcription::TranscriptionManager,
+                                >>() {
+                                    // `is_model_loaded()` guards against re-triggering
+                                    // while a previous upgrade reload is still in flight.
+                                    if tm.loaded_on_cpu() && tm.is_model_loaded() {
+                                        crate::reinitialize_after_resume(&app);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -416,28 +416,17 @@ impl ShortcutAction for TranscribeAction {
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
 
-        // Load ASR model and VAD model in parallel. If the system resumed from
-        // sleep since the model was loaded, its GPU context is stale — reload it
-        // fresh now (the GPU has settled by this first activation) rather than on
-        // the resume event itself, where rebuilding on the GPU can hang it (TDR).
-        // While in the post-resume cooldown, run a one-shot GPU readiness probe
-        // (out-of-process) on each use; once it passes it clears the cooldown so
-        // the next recording upgrades to GPU. Only probes when actually recording.
+        // Ensure a model is loaded (no-op if it already is). The post-resume
+        // CPU/GPU reloads happen proactively *between* recordings — on wake
+        // (reload to CPU) and after a recording finishes once the GPU is verified
+        // ready (reload to GPU) — so a recording never starts mid-reload and is
+        // never stuck in batch-only mode with no live overlay.
+        tm.initiate_model_load();
+        // While in the post-resume cooldown, run a one-shot, out-of-process GPU
+        // readiness probe on this use; once it passes it clears the cooldown so
+        // the model can upgrade back to GPU. Only probes when actually recording.
         if crate::managers::streaming::in_resume_cooldown() {
             crate::gpu_probe::spawn_probe_if_idle();
-        }
-
-        if tm.take_resume_pending() {
-            // First recording after wake: reload now. During the post-resume
-            // cooldown this loads on CPU (DirectML can crash the GPU driver right
-            // after wake); the recording falls back to the batch path meanwhile.
-            crate::reinitialize_after_resume(app);
-        } else if tm.loaded_on_cpu() && !crate::managers::streaming::in_resume_cooldown() {
-            // Cooldown is over but the model is still on CPU — upgrade to GPU.
-            info!("[streaming] post-resume cooldown over — reloading model on GPU");
-            crate::reinitialize_after_resume(app);
-        } else {
-            tm.initiate_model_load();
         }
         let rm_clone = Arc::clone(&rm);
         std::thread::spawn(move || {

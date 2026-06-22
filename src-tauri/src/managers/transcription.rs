@@ -77,11 +77,6 @@ pub struct TranscriptionManager {
     watcher_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
     is_loading: Arc<Mutex<bool>>,
     loading_condvar: Arc<Condvar>,
-    /// Set when the system resumes from sleep: the loaded engine's GPU context
-    /// may be stale, so the model must be reloaded before its next use. The
-    /// reload is deferred to the first recording (when the GPU has settled)
-    /// rather than done on resume (when rebuilding on the GPU can hang it).
-    resume_pending: Arc<AtomicBool>,
     /// True when the streaming model is currently loaded on CPU (because it was
     /// loaded during the post-resume cooldown). Used to upgrade back to GPU once
     /// the cooldown ends, and to surface the active accelerator in the UI.
@@ -100,7 +95,6 @@ impl TranscriptionManager {
             watcher_handle: Arc::new(Mutex::new(None)),
             is_loading: Arc::new(Mutex::new(false)),
             loading_condvar: Arc::new(Condvar::new()),
-            resume_pending: Arc::new(AtomicBool::new(false)),
             loaded_on_cpu: Arc::new(AtomicBool::new(false)),
         };
 
@@ -189,18 +183,6 @@ impl TranscriptionManager {
     pub fn is_model_loaded(&self) -> bool {
         let engine = self.lock_engine();
         engine.is_some()
-    }
-
-    /// Mark that the system just resumed from sleep, so the next use of the model
-    /// should reload it first (its GPU context may be stale).
-    pub fn mark_resume_pending(&self) {
-        self.resume_pending.store(true, Ordering::SeqCst);
-    }
-
-    /// Atomically read and clear the resume flag. Returns true if a resume has
-    /// occurred since the last load (i.e. the model should be reloaded now).
-    pub fn take_resume_pending(&self) -> bool {
-        self.resume_pending.swap(false, Ordering::SeqCst)
     }
 
     /// True when the streaming model is currently running on CPU (loaded during

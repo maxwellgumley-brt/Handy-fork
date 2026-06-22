@@ -145,21 +145,18 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
 /// during processing (the double-tap), read and cleared by the paste path.
 pub struct AutoSubmitOverride(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
 
-/// Note that the system resumed from sleep. We do NOT reload the model here:
-/// the loaded engine's GPU context may be stale after suspend, but the GPU is
-/// also unstable in the seconds right after wake — rebuilding the inference
-/// session on it then can hang the GPU (a TDR crash). Instead we just flag it,
-/// and the reload happens lazily on the next recording (see
-/// `reinitialize_after_resume`), by which point the GPU has settled.
+/// Note that the system resumed from sleep. Enter the CPU cooldown (DirectML can
+/// crash the GPU driver in the unstable window right after wake) and proactively
+/// reload the model on CPU now, while the user is not yet recording — so the
+/// first recording after wake already has a ready model and shows the live
+/// overlay, instead of reloading at record-time (which would leave that recording
+/// in batch-only mode with no live text). The cooldown is cleared lazily by an
+/// on-use GPU probe; once clear, the model is upgraded back to GPU between
+/// recordings. No background polling.
 pub fn note_system_resume(app: &AppHandle) {
-    let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
-    tm.mark_resume_pending();
-    // Enter the CPU cooldown: DirectML inference can crash the GPU driver in the
-    // unstable window after wake. The cooldown is cleared lazily — the next time
-    // the user records, we run a one-shot out-of-process GPU probe; once it
-    // passes, we leave the cooldown. No background polling.
     crate::managers::streaming::begin_resume_cooldown();
-    log::info!("system resume noted; model on CPU until a GPU probe (on next use) passes");
+    reinitialize_after_resume(app);
+    log::info!("system resume noted; model reloading on CPU until an on-use GPU probe passes");
 }
 
 /// Reload the model fresh because the system resumed since it was last loaded.
