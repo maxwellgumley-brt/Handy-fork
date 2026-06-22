@@ -60,11 +60,43 @@ impl StreamingTranscriber {
     }
 }
 
+/// After the system resumes from sleep the GPU/driver is unstable for a window,
+/// and DirectML inference can hard-crash the NVIDIA driver (access violation in
+/// nvwgf2umx.dll) — which we cannot catch. While this flag is set the model runs
+/// on CPU instead. It's set on resume and cleared once an out-of-process GPU
+/// readiness probe confirms the driver has recovered (see `gpu_probe`).
+static RESUME_COOLDOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Enter the post-resume CPU cooldown (called on the power-resume event).
+pub fn begin_resume_cooldown() {
+    RESUME_COOLDOWN_ACTIVE.store(true, Ordering::SeqCst);
+    log::info!(
+        "[streaming] post-resume cooldown active; model runs on CPU until the GPU probe passes"
+    );
+}
+
+/// Leave the cooldown — the GPU readiness probe has confirmed the driver is back.
+pub fn end_resume_cooldown() {
+    RESUME_COOLDOWN_ACTIVE.store(false, Ordering::SeqCst);
+}
+
+/// True while within the post-resume cooldown — the model should run on CPU.
+pub fn in_resume_cooldown() -> bool {
+    RESUME_COOLDOWN_ACTIVE.load(Ordering::SeqCst)
+}
+
 /// Execution provider for the streaming model: DirectML on Windows (matching
 /// Handy's GPU path), CPU elsewhere. parakeet-rs auto-falls back to CPU.
 fn exec_config() -> Option<ExecutionConfig> {
     #[cfg(target_os = "windows")]
     {
+        // In the post-resume cooldown, run on CPU — DirectML inference can crash
+        // the GPU driver in the unstable window right after wake.
+        if in_resume_cooldown() {
+            log::warn!("[streaming] post-resume cooldown active — loading model on CPU");
+            return None;
+        }
+
         use ort::ep::directml::{DeviceFilter, PerformancePreference};
         use ort::ep::{DirectML, CPU};
         use parakeet_rs::ExecutionProvider;

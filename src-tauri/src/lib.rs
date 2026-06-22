@@ -6,6 +6,7 @@ pub mod audio_toolkit;
 pub mod cli;
 mod clipboard;
 mod commands;
+mod gpu_probe;
 mod helpers;
 mod input;
 mod llm_client;
@@ -22,6 +23,7 @@ mod tray_i18n;
 mod utils;
 
 pub use cli::CliArgs;
+pub use gpu_probe::run_gpu_probe;
 #[cfg(debug_assertions)]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
@@ -152,7 +154,12 @@ pub struct AutoSubmitOverride(pub std::sync::Arc<std::sync::atomic::AtomicBool>)
 pub fn note_system_resume(app: &AppHandle) {
     let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
     tm.mark_resume_pending();
-    log::info!("system resume noted; model will be reloaded on the next recording");
+    // Enter the CPU cooldown: DirectML inference can crash the GPU driver in the
+    // unstable window after wake. The cooldown is cleared lazily — the next time
+    // the user records, we run a one-shot out-of-process GPU probe; once it
+    // passes, we leave the cooldown. No background polling.
+    crate::managers::streaming::begin_resume_cooldown();
+    log::info!("system resume noted; model on CPU until a GPU probe (on next use) passes");
 }
 
 /// Reload the model fresh because the system resumed since it was last loaded.
@@ -169,7 +176,7 @@ pub fn note_system_resume(app: &AppHandle) {
 pub fn reinitialize_after_resume(app: &AppHandle) {
     let tm = app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
     if tm.is_model_loaded() {
-        log::info!("first recording since resume: reloading model fresh on a settled GPU");
+        log::info!("reloading streaming model after resume (CPU during cooldown, GPU after)");
         if let Err(e) = tm.unload_model() {
             log::warn!("resume reload: model unload failed: {e}");
         }

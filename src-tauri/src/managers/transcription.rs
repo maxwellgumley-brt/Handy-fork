@@ -82,6 +82,10 @@ pub struct TranscriptionManager {
     /// reload is deferred to the first recording (when the GPU has settled)
     /// rather than done on resume (when rebuilding on the GPU can hang it).
     resume_pending: Arc<AtomicBool>,
+    /// True when the streaming model is currently loaded on CPU (because it was
+    /// loaded during the post-resume cooldown). Used to upgrade back to GPU once
+    /// the cooldown ends, and to surface the active accelerator in the UI.
+    loaded_on_cpu: Arc<AtomicBool>,
 }
 
 impl TranscriptionManager {
@@ -97,6 +101,7 @@ impl TranscriptionManager {
             is_loading: Arc::new(Mutex::new(false)),
             loading_condvar: Arc::new(Condvar::new()),
             resume_pending: Arc::new(AtomicBool::new(false)),
+            loaded_on_cpu: Arc::new(AtomicBool::new(false)),
         };
 
         // Start the idle watcher
@@ -196,6 +201,12 @@ impl TranscriptionManager {
     /// occurred since the last load (i.e. the model should be reloaded now).
     pub fn take_resume_pending(&self) -> bool {
         self.resume_pending.swap(false, Ordering::SeqCst)
+    }
+
+    /// True when the streaming model is currently running on CPU (loaded during
+    /// the post-resume cooldown) rather than the GPU.
+    pub fn loaded_on_cpu(&self) -> bool {
+        self.loaded_on_cpu.load(Ordering::SeqCst)
     }
 
     /// If the currently-loaded engine is the streaming Parakeet model, return a
@@ -431,6 +442,15 @@ impl TranscriptionManager {
             let mut current_model = self.current_model_id.lock().unwrap();
             *current_model = Some(model_id.to_string());
         }
+
+        // Record whether the streaming model ended up on CPU (it does when loaded
+        // during the post-resume cooldown — see streaming::exec_config). Lets us
+        // upgrade back to GPU once the cooldown ends and show the active mode.
+        self.loaded_on_cpu.store(
+            matches!(model_info.engine_type, EngineType::ParakeetStreaming)
+                && crate::managers::streaming::in_resume_cooldown(),
+            Ordering::SeqCst,
+        );
 
         // Reset idle timer so the watcher doesn't immediately unload a just-loaded model
         self.touch_activity();

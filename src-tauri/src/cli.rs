@@ -26,4 +26,10 @@ pub struct CliArgs {
     /// Enable debug mode with verbose logging
     #[arg(long)]
     pub debug: bool,
+
+    /// Internal: run a one-shot GPU readiness probe (DirectML inference) and exit
+    /// 0 if it succeeds. Used by the parent process to detect when the GPU has
+    /// recovered after sleep. Not for normal use.
+    #[arg(long, hide = true)]
+    pub gpu_probe: bool,
 }

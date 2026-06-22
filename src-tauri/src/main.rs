@@ -7,6 +7,13 @@ use handy_app_lib::CliArgs;
 fn main() {
     let cli_args = CliArgs::parse();
 
+    // GPU readiness probe: run a trivial DirectML inference and exit with the
+    // result. Must happen before any Tauri / single-instance setup so it runs
+    // standalone instead of forwarding to a running instance.
+    if cli_args.gpu_probe {
+        handy_app_lib::run_gpu_probe();
+    }
+
     #[cfg(target_os = "linux")]
     {
         // DMABUF renderer causes crashes on various GPU/display server configurations

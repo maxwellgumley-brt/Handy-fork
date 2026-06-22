@@ -420,7 +420,21 @@ impl ShortcutAction for TranscribeAction {
         // sleep since the model was loaded, its GPU context is stale — reload it
         // fresh now (the GPU has settled by this first activation) rather than on
         // the resume event itself, where rebuilding on the GPU can hang it (TDR).
+        // While in the post-resume cooldown, run a one-shot GPU readiness probe
+        // (out-of-process) on each use; once it passes it clears the cooldown so
+        // the next recording upgrades to GPU. Only probes when actually recording.
+        if crate::managers::streaming::in_resume_cooldown() {
+            crate::gpu_probe::spawn_probe_if_idle();
+        }
+
         if tm.take_resume_pending() {
+            // First recording after wake: reload now. During the post-resume
+            // cooldown this loads on CPU (DirectML can crash the GPU driver right
+            // after wake); the recording falls back to the batch path meanwhile.
+            crate::reinitialize_after_resume(app);
+        } else if tm.loaded_on_cpu() && !crate::managers::streaming::in_resume_cooldown() {
+            // Cooldown is over but the model is still on CPU — upgrade to GPU.
+            info!("[streaming] post-resume cooldown over — reloading model on GPU");
             crate::reinitialize_after_resume(app);
         } else {
             tm.initiate_model_load();
