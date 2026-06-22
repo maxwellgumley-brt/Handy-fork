@@ -16,6 +16,16 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     {
+        // Multiple threads (enigo, WebKit, overlay) access the X display
+        // connection. Without XInitThreads the XCB layer aborts with
+        // "Unknown sequence number while processing queue".
+        extern "C" {
+            fn XInitThreads() -> std::ffi::c_int;
+        }
+        unsafe {
+            XInitThreads();
+        }
+
         // DMABUF renderer causes crashes on various GPU/display server configurations
         // See: https://github.com/tauri-apps/tauri/issues/9394
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");

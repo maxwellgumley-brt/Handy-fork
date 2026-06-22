@@ -56,6 +56,9 @@ fn update_gtk_layer_shell_anchors(overlay_window: &tauri::webview::WebviewWindow
     let _ = overlay_window.run_on_main_thread(move || {
         // Try to get the GTK window from the Tauri webview
         if let Ok(gtk_window) = window_clone.gtk_window() {
+            if !gtk_window.is_layer_window() {
+                return;
+            }
             let settings = settings::get_settings(window_clone.app_handle());
             match settings.overlay_position {
                 OverlayPosition::Top => {
@@ -322,6 +325,21 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
         }
     }
 
+    // On X11 without a compositor, transparent windows trigger a fatal X error.
+    // Only enable transparency when a compositor is active (always true on Wayland).
+    #[cfg(target_os = "linux")]
+    let use_transparency = {
+        let wayland = crate::utils::is_wayland();
+        let composited = gtk::gdk::Screen::default()
+            .map(|s| s.is_composited())
+            .unwrap_or(false);
+        debug!("Overlay transparency check: wayland={wayland}, composited={composited}");
+        wayland || composited
+    };
+    #[cfg(not(target_os = "linux"))]
+    let use_transparency = true;
+    debug!("Creating overlay window with transparent={use_transparency}");
+
     // Position starts unset — update_overlay_position() sets the correct
     // LogicalPosition before the overlay is shown.
     let mut builder = WebviewWindowBuilder::new(
@@ -340,7 +358,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .transparent(true)
+    .transparent(use_transparency)
     .focused(false)
     .visible(false);
 
