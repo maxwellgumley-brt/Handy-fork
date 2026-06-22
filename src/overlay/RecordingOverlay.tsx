@@ -19,6 +19,7 @@ const RecordingOverlay: React.FC = () => {
   const [state, setState] = useState<OverlayState>("recording");
   const [levels, setLevels] = useState<number[]>(Array(16).fill(0));
   const [partial, setPartial] = useState<string>("");
+  const [accel, setAccel] = useState<string>("");
   const smoothedLevelsRef = useRef<number[]>(Array(16).fill(0));
   const partialRef = useRef<HTMLDivElement>(null);
   const wideRef = useRef(false);
@@ -76,6 +77,12 @@ const RecordingOverlay: React.FC = () => {
         },
       );
 
+      // Which accelerator the streaming model is on (GPU normally, CPU during
+      // the post-resume cooldown) — surfaced as a small badge.
+      const unlistenAccel = await listen<string>("streaming-accel", (event) => {
+        setAccel((event.payload as string) ?? "");
+      });
+
       // Listen for mic-level updates
       const unlistenLevel = await listen<number[]>("mic-level", (event) => {
         const newLevels = event.payload as number[];
@@ -96,6 +103,7 @@ const RecordingOverlay: React.FC = () => {
         unlistenHide();
         unlistenLevel();
         unlistenPartial();
+        unlistenAccel();
       };
     };
 
@@ -117,7 +125,14 @@ const RecordingOverlay: React.FC = () => {
         state === "recording" && partial.trim().length > 0 ? "streaming" : ""
       }`}
     >
-      <div className="overlay-left">{getIcon()}</div>
+      <div className="overlay-left">
+        {getIcon()}
+        {state === "recording" && accel && (
+          <span className={`accel-badge accel-${accel}`}>
+            {accel.toUpperCase()}
+          </span>
+        )}
+      </div>
 
       <div className="overlay-middle">
         {state === "recording" && partial.trim().length > 0 && (

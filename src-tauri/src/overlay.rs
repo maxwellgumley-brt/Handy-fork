@@ -423,6 +423,35 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
         force_overlay_topmost(&overlay_window);
 
         let _ = overlay_window.emit("show-overlay", state);
+        // Tell the overlay which accelerator the streaming model is on, so it can
+        // show a GPU/CPU badge (CPU during the post-resume cooldown).
+        let _ = overlay_window.emit("streaming-accel", streaming_accel_label(app_handle));
+    }
+}
+
+/// "gpu" or "cpu" — which accelerator the streaming model is currently using.
+/// CPU during the post-resume cooldown (and always on non-Windows); GPU
+/// (DirectML) otherwise on Windows.
+fn streaming_accel_label(app_handle: &AppHandle) -> &'static str {
+    // In the post-resume cooldown the model runs on CPU (and is being reloaded as
+    // such), so report CPU even before that reload finishes.
+    if crate::managers::streaming::in_resume_cooldown() {
+        return "cpu";
+    }
+    let on_cpu = app_handle
+        .try_state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>()
+        .map(|tm| tm.loaded_on_cpu())
+        .unwrap_or(false);
+    if on_cpu {
+        return "cpu";
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "gpu"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "cpu"
     }
 }
 

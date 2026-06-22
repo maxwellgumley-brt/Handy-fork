@@ -15,6 +15,28 @@
 .overlay-left {
   display: flex;
   align-items: center;
+  gap: 3px;
+}
+
+/* GPU/CPU accelerator badge — CPU shows amber to flag the post-resume cooldown. */
+.accel-badge {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 4px;
+  opacity: 0.9;
+}
+
+.accel-badge.accel-gpu {
+  color: #8affb6;
+  background: rgba(40, 90, 60, 0.55);
+}
+
+.accel-badge.accel-cpu {
+  color: #ffd27c;
+  background: rgba(120, 80, 20, 0.6);
 }
 
 .overlay-middle {
