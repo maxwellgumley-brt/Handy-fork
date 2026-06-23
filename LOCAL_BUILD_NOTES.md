@@ -92,3 +92,8 @@ LFS pointer files are present).
     plaintext credential in `~/.git-credentials` (`max@m3.home.local:3000`) — the
     same one the other repos use. No reauthentication.
 - Push: `git push -u fork --all`.
+- **Pull with `scripts\pull.ps1`, not `git pull`.** `src-tauri/tauri.conf.json` and
+  `.cargo/config.toml` are `skip-worktree` (local-only edits), so a plain `git pull`
+  aborts with "local changes would be overwritten" whenever an incoming commit
+  touches them — even though `git status` looks clean. `pull.ps1` un-skips, stashes,
+  fast-forwards, reapplies, and re-skips automatically.
