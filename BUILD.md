@@ -73,6 +73,31 @@ ORT_LIB_LOCATION=$(brew --prefix onnxruntime)/lib ORT_PREFER_DYNAMIC_LINK=1 bun 
   > default) the recording overlay uses `gtk-layer-shell`; if it misbehaves, launch
   > with `HANDY_NO_GTK_LAYER_SHELL=1`.
 
+#### Linux — ONNX Runtime
+
+The streaming transcription model requires ONNX Runtime. The shared libraries are
+bundled into the `.deb` package automatically (via `tauri.conf.json` deb `files`),
+so end users do not need a separate install. However, the build itself needs the
+ONNX Runtime headers and libraries available at compile time:
+
+```bash
+# Download and extract (needed at build time)
+cd /tmp
+curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-1.24.2.tgz
+tar xzf onnxruntime-linux-x64-1.24.2.tgz
+```
+
+Set these environment variables before building:
+
+```bash
+export ORT_LIB_LOCATION=/tmp/onnxruntime-linux-x64-1.24.2/lib
+export ORT_PREFER_DYNAMIC_LINK=1
+```
+
+> **Optional CPU flags:** If you do not have AVX2-capable hardware, also set
+> `GGML_NATIVE=OFF GGML_AVX=OFF GGML_AVX2=OFF GGML_FMA=OFF GGML_F16C=OFF`
+> to avoid illegal-instruction crashes from whisper.cpp.
+
 ## Setup Instructions
 
 ### 1. Clone the Repository

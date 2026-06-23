@@ -45,7 +45,13 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libgtk-layer-shell0"]
+        "depends": ["libgtk-layer-shell0"],
+        "files": {
+          "usr/lib/libonnxruntime.so": "/tmp/onnxruntime-linux-x64-1.24.2/lib/libonnxruntime.so",
+          "usr/lib/libonnxruntime.so.1": "/tmp/onnxruntime-linux-x64-1.24.2/lib/libonnxruntime.so.1",
+          "usr/lib/libonnxruntime.so.1.24.2": "/tmp/onnxruntime-linux-x64-1.24.2/lib/libonnxruntime.so.1.24.2",
+          "usr/lib/libonnxruntime_providers_shared.so": "/tmp/onnxruntime-linux-x64-1.24.2/lib/libonnxruntime_providers_shared.so"
+        }
       },
       "rpm": {
         "compression": {
