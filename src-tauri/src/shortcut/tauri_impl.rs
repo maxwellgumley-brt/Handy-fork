@@ -3,13 +3,11 @@
 //! This module provides shortcut functionality using Tauri's built-in
 //! global-shortcut plugin.
 
-use log::{error, warn};
+use log::{debug, error, warn};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-#[cfg(not(target_os = "linux"))]
-use crate::settings::get_settings;
-use crate::settings::{self, ShortcutBinding};
+use crate::settings::{self, get_settings, ShortcutBinding};
 
 use super::handler::handle_shortcut_event;
 
@@ -83,7 +81,7 @@ fn normalize_key_for_tauri(raw: &str) -> String {
         .into_iter()
         .map(|p| {
             match p.to_lowercase().as_str() {
-                "keypadenter" => "NumpadEnter",
+                "keypadenter" | "numpadenter" => "NumpadEnter",
                 "keypad0" | "kp0" => "Numpad0",
                 "keypad1" | "kp1" => "Numpad1",
                 "keypad2" | "kp2" => "Numpad2",
@@ -111,6 +109,7 @@ fn normalize_key_for_tauri(raw: &str) -> String {
 pub fn register_shortcut(app: &AppHandle, mut binding: ShortcutBinding) -> Result<(), String> {
     // Normalize key names from handy-keys format to global-hotkey format
     binding.current_binding = normalize_key_for_tauri(&binding.current_binding);
+    debug!("register_shortcut: id='{}', key='{}'", binding.id, binding.current_binding);
 
     // Validate for Tauri requirements
     if let Err(e) = validate_shortcut(&binding.current_binding) {
@@ -184,6 +183,7 @@ pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<
         }
     };
 
+    debug!("unregister_shortcut: id='{}', key='{}'", binding.id, normalized);
     app.global_shortcut().unregister(shortcut).map_err(|e| {
         let error_msg = format!(
             "Failed to unregister shortcut '{}': {}",
@@ -198,70 +198,36 @@ pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<
 
 /// Register the cancel shortcut (called when recording starts)
 pub fn register_cancel_shortcut(app: &AppHandle) {
-    // On Linux, cancel is registered at startup (not dynamically) to avoid
-    // deadlocking the global-shortcut plugin when (un)registering from a callback.
-    #[cfg(target_os = "linux")]
-    { let _ = app; }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(cancel_binding) = get_settings(&app_clone).bindings.get("cancel").cloned() {
-                if let Err(e) = register_shortcut(&app_clone, cancel_binding) {
-                    error!("Failed to register cancel shortcut: {}", e);
-                }
-            }
-        });
+    if let Some(cancel_binding) = get_settings(app).bindings.get("cancel").cloned() {
+        if let Err(e) = register_shortcut(app, cancel_binding) {
+            error!("Failed to register cancel shortcut: {}", e);
+        }
     }
 }
 
 /// Unregister the cancel shortcut (called when recording stops)
 pub fn unregister_cancel_shortcut(app: &AppHandle) {
-    #[cfg(target_os = "linux")]
-    { let _ = app; }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(cancel_binding) = get_settings(&app_clone).bindings.get("cancel").cloned() {
-                // We ignore errors here as it might already be unregistered
-                let _ = unregister_shortcut(&app_clone, cancel_binding);
-            }
-        });
+    if let Some(cancel_binding) = get_settings(app).bindings.get("cancel").cloned() {
+        // We ignore errors here as it might already be unregistered
+        let _ = unregister_shortcut(app, cancel_binding);
     }
 }
 
 /// Register the finish shortcut (called when recording starts)
 pub fn register_finish_shortcut(app: &AppHandle) {
-    #[cfg(target_os = "linux")]
-    { let _ = app; }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(b) = get_settings(&app_clone).bindings.get("finish").cloned() {
-                if b.current_binding.trim().is_empty() {
-                    return;
-                }
-                if let Err(e) = register_shortcut(&app_clone, b) {
-                    error!("Failed to register finish shortcut: {}", e);
-                }
-            }
-        });
+    if let Some(b) = get_settings(app).bindings.get("finish").cloned() {
+        if b.current_binding.trim().is_empty() {
+            return;
+        }
+        if let Err(e) = register_shortcut(app, b) {
+            error!("Failed to register finish shortcut: {}", e);
+        }
     }
 }
 
 /// Unregister the finish shortcut (called when processing finishes/cancels)
 pub fn unregister_finish_shortcut(app: &AppHandle) {
-    #[cfg(target_os = "linux")]
-    { let _ = app; }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(b) = get_settings(&app_clone).bindings.get("finish").cloned() {
-                let _ = unregister_shortcut(&app_clone, b);
-            }
-        });
+    if let Some(b) = get_settings(app).bindings.get("finish").cloned() {
+        let _ = unregister_shortcut(app, b);
     }
 }

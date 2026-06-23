@@ -116,22 +116,10 @@ pub fn unregister_finish_shortcut(app: &AppHandle) {
 
 /// Bindings that are NOT registered globally at startup but dynamically while a
 /// recording is in progress (cancel, finish). They're skipped by the init and
-/// bulk register/unregister paths.
-///
-/// On Linux, dynamic (un)registration from inside a shortcut callback deadlocks
-/// the Tauri global-shortcut plugin, so cancel/finish are registered at startup
-/// instead. The handlers already gate on `is_recording()` / coordinator stage,
-/// making idle presses harmless no-ops.
+/// bulk register/unregister paths so that XGrabKey does not eat the key when
+/// the app is idle.
 fn is_dynamic_binding(id: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = id;
-        return false; // all bindings are static on Linux
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        id == "cancel" || id == "finish"
-    }
+    id == "cancel" || id == "finish"
 }
 
 /// Register a shortcut using the appropriate implementation
