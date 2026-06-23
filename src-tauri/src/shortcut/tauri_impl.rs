@@ -74,8 +74,44 @@ pub fn validate_shortcut(raw: &str) -> Result<(), String> {
     }
 }
 
+/// Normalize key names from handy-keys format to global-hotkey format.
+/// The handy-keys crate uses names like "keypadenter" while Tauri's
+/// global-hotkey backend expects "NumpadEnter".
+fn normalize_key_for_tauri(raw: &str) -> String {
+    let parts: Vec<&str> = raw.split('+').map(|p| p.trim()).collect();
+    parts
+        .into_iter()
+        .map(|p| {
+            match p.to_lowercase().as_str() {
+                "keypadenter" => "NumpadEnter",
+                "keypad0" | "kp0" => "Numpad0",
+                "keypad1" | "kp1" => "Numpad1",
+                "keypad2" | "kp2" => "Numpad2",
+                "keypad3" | "kp3" => "Numpad3",
+                "keypad4" | "kp4" => "Numpad4",
+                "keypad5" | "kp5" => "Numpad5",
+                "keypad6" | "kp6" => "Numpad6",
+                "keypad7" | "kp7" => "Numpad7",
+                "keypad8" | "kp8" => "Numpad8",
+                "keypad9" | "kp9" => "Numpad9",
+                "keypadadd" | "kpadd" => "NumpadAdd",
+                "keypadsubtract" | "kpsubtract" => "NumpadSubtract",
+                "keypadmultiply" | "kpmultiply" => "NumpadMultiply",
+                "keypaddivide" | "kpdivide" => "NumpadDivide",
+                "keypaddecimal" | "kpdecimal" => "NumpadDecimal",
+                _ => p, // pass through unchanged
+            }
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 /// Register a shortcut using Tauri's global-shortcut plugin
-pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
+pub fn register_shortcut(app: &AppHandle, mut binding: ShortcutBinding) -> Result<(), String> {
+    // Normalize key names from handy-keys format to global-hotkey format
+    binding.current_binding = normalize_key_for_tauri(&binding.current_binding);
+
     // Validate for Tauri requirements
     if let Err(e) = validate_shortcut(&binding.current_binding) {
         warn!(
@@ -135,7 +171,8 @@ pub fn register_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<()
 
 /// Unregister a shortcut from Tauri's global-shortcut plugin
 pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<(), String> {
-    let shortcut = match binding.current_binding.parse::<Shortcut>() {
+    let normalized = normalize_key_for_tauri(&binding.current_binding);
+    let shortcut = match normalized.parse::<Shortcut>() {
         Ok(s) => s,
         Err(e) => {
             let error_msg = format!(
