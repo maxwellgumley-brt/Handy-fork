@@ -195,10 +195,11 @@ pub enum KeyboardImplementation {
 
 impl Default for KeyboardImplementation {
     fn default() -> Self {
-        #[cfg(target_os = "linux")]
-        return KeyboardImplementation::Tauri;
-        #[cfg(not(target_os = "linux"))]
-        return KeyboardImplementation::HandyKeys;
+        // HandyKeys (rdev-based) supports the full key set including NumpadEnter
+        // on all platforms. Tauri's global-hotkey X11 backend is missing several
+        // scancode mappings (e.g. NumpadEnter), so we default to HandyKeys
+        // everywhere.
+        KeyboardImplementation::HandyKeys
     }
 }
 
