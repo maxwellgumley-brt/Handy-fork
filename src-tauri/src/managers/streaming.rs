@@ -36,8 +36,14 @@ impl StreamingTranscriber {
     /// Load the streaming model from a directory containing `encoder.onnx`
     /// (+ `encoder.onnx.data`), `decoder_joint.onnx`, and `tokenizer.model`.
     pub fn load(model_dir: &Path) -> Result<Self> {
-        let handle = NemotronHandle::load(model_dir, exec_config())
+        let ep = exec_config();
+        info!(
+            "[streaming] loading model with execution provider: {}",
+            if ep.is_some() { "CUDA" } else { "CPU" }
+        );
+        let handle = NemotronHandle::load(model_dir, ep)
             .map_err(|e| anyhow!("failed to load streaming Nemotron model: {e}"))?;
+        info!("[streaming] model loaded successfully");
         let stream = Nemotron::from_shared(&handle);
         Ok(Self { handle, stream })
     }
@@ -126,7 +132,25 @@ fn exec_config() -> Option<ExecutionConfig> {
                 }),
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        use ort::ep::{CUDA, CPU};
+        use parakeet_rs::ExecutionProvider;
+
+        Some(
+            ExecutionConfig::new()
+                .with_execution_provider(ExecutionProvider::Cpu)
+                .with_custom_configure(|builder| {
+                    builder
+                        .with_execution_providers([
+                            CUDA::default().build(),
+                            CPU::default().build().error_on_failure(),
+                        ])
+                        .map_err(ort::Error::from)
+                }),
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         None
     }

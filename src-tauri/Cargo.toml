@@ -117,6 +117,9 @@ transcribe-rs = { version = "0.3.3", features = ["whisper-metal"] }
 gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 gtk = "0.18"
 transcribe-rs = { version = "0.3.3", features = ["whisper-vulkan"] }
+# CUDA GPU EP for the streaming Parakeet model on Linux.
+parakeet-rs = { version = "0.3.6", features = ["cuda"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["cuda"] }
 
 [patch.crates-io]
 tauri-runtime = { git = "https://github.com/cjpais/tauri.git", branch = "handy-2.10.2" }
