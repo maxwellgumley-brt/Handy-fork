@@ -208,6 +208,7 @@ impl TranscriptionCoordinator {
                             }
                             auto_finish = false;
                             press_start = None;
+                            crate::shortcut::unregister_cancel_shortcut(&app);
                             crate::shortcut::unregister_finish_shortcut(&app);
                         }
                         Command::ProcessingFinished => {
