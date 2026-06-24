@@ -463,11 +463,11 @@ fn streaming_accel_label(app_handle: &AppHandle) -> &'static str {
     if on_cpu {
         return "cpu";
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         "gpu"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         "cpu"
     }
