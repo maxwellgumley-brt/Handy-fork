@@ -296,13 +296,20 @@ fn calculate_overlay_position_sized(
 /// centered and anchored. Called from the overlay frontend.
 #[tauri::command]
 #[specta::specta]
-pub fn set_overlay_streaming(app: AppHandle, streaming: bool) {
+pub fn set_overlay_streaming(#[allow(unused_variables)] app: AppHandle, streaming: bool) {
     let (width, height) = if streaming {
         (STREAM_OVERLAY_WIDTH, STREAM_OVERLAY_HEIGHT)
     } else {
         (OVERLAY_WIDTH, OVERLAY_HEIGHT)
     };
 
+    log::debug!("[overlay] set_overlay_streaming({streaming}) → {width}x{height}");
+
+    // On Linux, WebKit2GTK enforces a minimum window size (~200×200 logical) so
+    // set_size can't shrink the window to pill size. Instead we keep the window at
+    // the streaming (max) size and let CSS control the visible content. On other
+    // platforms the window resize works correctly.
+    #[cfg(not(target_os = "linux"))]
     if let Some(window) = app.get_webview_window("recording_overlay") {
         let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
         if let Some((x, y)) = calculate_overlay_position_sized(&app, width, height) {
@@ -349,7 +356,10 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording")
     .resizable(false)
-    .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
+    .inner_size(
+        if cfg!(target_os = "linux") { STREAM_OVERLAY_WIDTH } else { OVERLAY_WIDTH },
+        if cfg!(target_os = "linux") { STREAM_OVERLAY_HEIGHT } else { OVERLAY_HEIGHT },
+    )
     .shadow(false)
     .maximizable(false)
     .minimizable(false)
@@ -431,9 +441,46 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
         return;
     }
 
+    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let cur_size = overlay_window.outer_size().ok();
+        let was_visible = overlay_window.is_visible().unwrap_or(false);
+        log::debug!(
+            "[overlay] show_overlay_state('{state}') cur_size={cur_size:?}, was_visible={was_visible}"
+        );
+        // On non-Linux platforms, reset to pill size before showing so the
+        // previous streaming session's enlarged window doesn't flash.
+        #[cfg(not(target_os = "linux"))]
+        {
+            if was_visible {
+                let _ = overlay_window.hide();
+            }
+            let _ = overlay_window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                width: OVERLAY_WIDTH,
+                height: OVERLAY_HEIGHT,
+            }));
+        }
+    }
+
+    // On Linux the window stays at stream size (CSS handles pill/stream); position
+    // for the larger size so the centered pill sits in the right spot.
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((x, y)) = calculate_overlay_position_sized(
+            app_handle,
+            STREAM_OVERLAY_WIDTH,
+            STREAM_OVERLAY_HEIGHT,
+        ) {
+            if let Some(w) = app_handle.get_webview_window("recording_overlay") {
+                let _ =
+                    w.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     update_overlay_position(app_handle);
 
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        log::debug!("[overlay] showing window, state='{state}'");
         let _ = overlay_window.show();
 
         // On Windows, aggressively re-assert "topmost" in the native Z-order after showing
@@ -508,13 +555,25 @@ pub fn hide_recording_overlay(app_handle: &AppHandle) {
     // Always hide the overlay regardless of settings - if setting was changed while recording,
     // we still want to hide it properly
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let cur_size = overlay_window.outer_size().ok();
+        log::debug!("[overlay] hide_recording_overlay, cur_size={cur_size:?}");
         // Emit event to trigger fade-out animation
         let _ = overlay_window.emit("hide-overlay", ());
-        // Hide the window after a short delay to allow animation to complete
+        // Hide the window after a short delay to allow animation to complete.
         let window_clone = overlay_window.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
+            log::debug!("[overlay] delayed hide");
             let _ = window_clone.hide();
+            // On non-Linux, reset to pill size so the next show starts clean.
+            // On Linux the window stays at stream size (CSS handles pill/stream).
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = window_clone.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                    width: OVERLAY_WIDTH,
+                    height: OVERLAY_HEIGHT,
+                }));
+            }
         });
     }
 }
