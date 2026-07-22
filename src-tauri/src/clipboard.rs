@@ -23,6 +23,15 @@ fn paste_via_clipboard(
     let clipboard = app_handle.clipboard();
     let clipboard_content = clipboard.read_text().unwrap_or_default();
 
+    // Diagnostic: which window is focused right before we write the clipboard.
+    // If this differs from the window focused right before the paste keystroke
+    // below, focus moved during the paste sequence — a likely cause of
+    // intermittent "transcribed but never pasted" reports.
+    #[cfg(target_os = "linux")]
+    let window_before_write = crate::utils::active_window_name();
+    #[cfg(target_os = "linux")]
+    log::debug!("[paste] focused window before clipboard write: {window_before_write:?}");
+
     // Write text to clipboard first
     // On Wayland, prefer wl-copy for better compatibility (especially with umlauts)
     #[cfg(target_os = "linux")]
@@ -42,7 +51,36 @@ fn paste_via_clipboard(
 
     write_result?;
 
+    // Diagnostic: verify the write actually stuck by reading it back.
+    match clipboard.read_text() {
+        Ok(readback) if readback == text => {
+            log::debug!("[paste] clipboard read-back matches written text ({} chars)", text.len());
+        }
+        Ok(readback) => {
+            log::warn!(
+                "[paste] clipboard read-back MISMATCH: wrote {} chars, read back {} chars",
+                text.len(),
+                readback.len()
+            );
+        }
+        Err(e) => {
+            log::warn!("[paste] clipboard read-back failed after write: {e}");
+        }
+    }
+
     std::thread::sleep(Duration::from_millis(paste_delay_ms));
+
+    // Diagnostic: focused window right before the paste keystroke is sent.
+    #[cfg(target_os = "linux")]
+    {
+        let window_before_key = crate::utils::active_window_name();
+        log::debug!("[paste] focused window before paste keystroke: {window_before_key:?}");
+        if window_before_write.is_some() && window_before_key != window_before_write {
+            log::warn!(
+                "[paste] focus changed during paste sequence: before write={window_before_write:?}, before key={window_before_key:?}"
+            );
+        }
+    }
 
     // Send paste key combo
     #[cfg(target_os = "linux")]
@@ -62,6 +100,15 @@ fn paste_via_clipboard(
     }
 
     std::thread::sleep(std::time::Duration::from_millis(50));
+
+    // Diagnostic: focused window right after the paste keystroke. If this
+    // still doesn't match the pre-write window, the paste almost certainly
+    // landed in the wrong place (or nowhere).
+    #[cfg(target_os = "linux")]
+    {
+        let window_after_key = crate::utils::active_window_name();
+        log::debug!("[paste] focused window after paste keystroke: {window_after_key:?}");
+    }
 
     // Restore original clipboard content
     // On Wayland, prefer wl-copy for better compatibility

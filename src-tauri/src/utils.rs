@@ -69,3 +69,24 @@ pub fn is_kde_plasma() -> bool {
 pub fn is_kde_wayland() -> bool {
     is_wayland() && is_kde_plasma()
 }
+
+/// Best-effort: name of the currently focused window (X11 only, via `xdotool`).
+/// Returns `None` on Wayland or if `xdotool` is unavailable/fails. Used purely
+/// for diagnostic logging around intermittent paste failures — if the focused
+/// window changes between recording stop and the paste keystroke, the paste
+/// will silently land in the wrong place (or nowhere) even though the
+/// underlying `xdotool key` call reports success.
+#[cfg(target_os = "linux")]
+pub fn active_window_name() -> Option<String> {
+    if is_wayland() {
+        return None;
+    }
+    let output = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
