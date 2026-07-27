@@ -16,6 +16,8 @@ use tauri::WebviewUrl;
 use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelBuilder, PanelLevel};
 
 #[cfg(target_os = "linux")]
+use gtk::prelude::GtkWindowExt;
+#[cfg(target_os = "linux")]
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 #[cfg(target_os = "linux")]
@@ -386,6 +388,18 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
                     debug!("GTK layer shell initialized for overlay window");
                 } else {
                     debug!("GTK layer shell not available, falling back to regular window");
+                }
+
+                // On X11 (no layer shell), the window has no protocol-level
+                // guarantee against stealing input focus when shown, unlike the
+                // layer-shell path which sets KeyboardMode::None above. Setting
+                // accept_focus(false) sets the WM_HINTS "input" flag to false,
+                // which tells X11 window managers to never give this window
+                // keyboard focus. Without this, the overlay could intermittently
+                // grab focus and swallow the paste keystroke meant for the
+                // previously focused application.
+                if let Ok(gtk_window) = window.gtk_window() {
+                    gtk_window.set_accept_focus(false);
                 }
             }
 
