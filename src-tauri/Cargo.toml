@@ -136,3 +136,17 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "unwind"
+
+# Fast local-iteration build: disables full LTO and the single codegen
+# unit that [profile.release] uses, which is what makes every release
+# rebuild take 3-5+ minutes even for a one-line change (LTO has to
+# re-merge/re-optimize IR across the whole dependency graph at link time,
+# every time, with no parallelism). Runtime perf is close to release;
+# only use [profile.release] for real releases.
+# NOTE: tauri-cli 2.10 has no --profile flag, so this can't be used for a
+# bundled build yet; it only helps `cargo build --profile fast-release` for a
+# quick compile check. Output goes to target/fast-release/.
+[profile.fast-release]
+inherits = "release"
+lto = false
+codegen-units = 16
