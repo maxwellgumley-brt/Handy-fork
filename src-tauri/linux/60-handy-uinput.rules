@@ -1,0 +1,16 @@
+# Handy synthesises the paste keystroke after a transcription.
+#
+# On Wayland there is no way to do that from an unprivileged client: Mutter and
+# KWin implement neither XTEST forwarding out of XWayland nor (in Mutter's case)
+# zwp_virtual_keyboard_manager_v1. The one path that reaches every window,
+# XWayland or native, is the kernel's uinput device.
+#
+# Grant the locally logged-in user access to /dev/uinput via logind's ACL
+# mechanism — the same one already used for GPUs, webcams and sound devices.
+# This avoids having to add anyone to a supplementary group (which would need a
+# full re-login to take effect).
+#
+# GROUP/MODE is a belt-and-braces fallback for setups where logind does not
+# apply an ACL to the static uinput node (no seat assignment, non-systemd);
+# anyone already in the "input" group keeps working there.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess", GROUP="input", MODE="0660"

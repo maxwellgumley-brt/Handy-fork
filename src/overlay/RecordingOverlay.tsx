@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,6 +21,10 @@ const RecordingOverlay: React.FC = () => {
   const [levels, setLevels] = useState<number[]>(Array(16).fill(0));
   const [partial, setPartial] = useState<string>("");
   const [accel, setAccel] = useState<string>("");
+  const [layout, setLayout] = useState<{ canvas: boolean; anchor: string }>({
+    canvas: false,
+    anchor: "bottom",
+  });
   const smoothedLevelsRef = useRef<number[]>(Array(16).fill(0));
   const partialRef = useRef<HTMLDivElement>(null);
   const wideRef = useRef(false);
@@ -45,6 +50,21 @@ const RecordingOverlay: React.FC = () => {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [partial]);
+
+  // Forward keystrokes to the backend while the overlay is on screen.
+  //
+  // Under Wayland the compositor gives the overlay keyboard focus for as long
+  // as it is mapped, and an app cannot grab keys globally there, so this is the
+  // only place Finish/Cancel keys can be observed. Scoped to while the overlay
+  // is visible, which is exactly when those keys mean anything.
+  useEffect(() => {
+    if (!isVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      invoke("overlay_key_pressed", { code: event.code }).catch(() => {});
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isVisible]);
 
   useEffect(() => {
     const setupEventListeners = async () => {
@@ -83,6 +103,18 @@ const RecordingOverlay: React.FC = () => {
         setAccel((event.payload as string) ?? "");
       });
 
+      // On Wayland without layer-shell the surface covers the whole monitor
+      // because the window cannot be positioned, so the pill is anchored with
+      // CSS instead.
+      const unlistenLayout = await listen<{ canvas: boolean; anchor: string }>(
+        "overlay-layout",
+        (event) => {
+          if (event.payload) {
+            setLayout(event.payload);
+          }
+        },
+      );
+
       // Listen for mic-level updates
       const unlistenLevel = await listen<number[]>("mic-level", (event) => {
         const newLevels = event.payload as number[];
@@ -104,6 +136,7 @@ const RecordingOverlay: React.FC = () => {
         unlistenLevel();
         unlistenPartial();
         unlistenAccel();
+        unlistenLayout();
       };
     };
 
@@ -119,7 +152,9 @@ const RecordingOverlay: React.FC = () => {
   };
 
   return (
-    <div className="overlay-wrapper">
+    <div
+      className={`overlay-wrapper ${layout.canvas ? "canvas" : ""} anchor-${layout.anchor}`}
+    >
       <div
         dir={direction}
         className={`recording-overlay ${isVisible ? "fade-in" : ""} ${

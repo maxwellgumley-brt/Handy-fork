@@ -26,6 +26,15 @@ enum Command {
     AutoStop {
         binding_id: String,
     },
+    /// Posted by an external trigger that has no key-release to observe: the
+    /// `--toggle-transcription` CLI flag, SIGUSR1/SIGUSR2, or a desktop-level
+    /// keybinding that shells out to the CLI. Starts hands-free recording
+    /// (silence auto-finish armed, as if the user had quick-tapped
+    /// push-to-talk); a second trigger stops early.
+    ExternalToggle {
+        binding_id: String,
+        source: String,
+    },
     /// Posted by the Finish key (default Enter). While recording: end now and
     /// transcribe. While processing (a double-tap): also auto-submit afterwards.
     Finish,
@@ -177,6 +186,27 @@ impl TranscriptionCoordinator {
                             auto_finish = false;
                             press_start = None;
                         }
+                        Command::ExternalToggle { binding_id, source } => match &stage {
+                            Stage::Idle => {
+                                start(&app, &mut stage, &binding_id, &source);
+                                if matches!(stage, Stage::Recording(_)) {
+                                    // No key to release, so treat it exactly like a
+                                    // quick tap: record hands-free and finish on
+                                    // silence. Without this an external trigger could
+                                    // only ever be stopped by a second trigger.
+                                    enable_auto_finish(&app);
+                                    auto_finish = true;
+                                    press_start = None;
+                                    debug!("External toggle '{binding_id}': auto-finish armed");
+                                }
+                            }
+                            Stage::Recording(id) if id == &binding_id => {
+                                stop(&app, &mut stage, &binding_id, &source);
+                                auto_finish = false;
+                                press_start = None;
+                            }
+                            _ => debug!("Ignoring external toggle for '{binding_id}': busy"),
+                        },
                         Command::Finish => match &stage {
                             // First press while recording: end now and transcribe.
                             Stage::Recording(id) => {
@@ -244,8 +274,9 @@ impl TranscriptionCoordinator {
         Self { tx }
     }
 
-    /// Send a keyboard/signal input event for a transcribe binding.
-    /// For signal-based toggles, use `is_pressed: true` and `mode: RecordingMode::Toggle`.
+    /// Send a keyboard input event for a transcribe binding. Triggers that have
+    /// no key-release to report (CLI flags, signals) should use
+    /// `send_external_toggle` instead.
     pub fn send_input(
         &self,
         binding_id: &str,
@@ -260,6 +291,22 @@ impl TranscriptionCoordinator {
                 hotkey_string: hotkey_string.to_string(),
                 is_pressed,
                 mode,
+            })
+            .is_err()
+        {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Toggle recording from an external trigger that has no key-release to
+    /// observe (CLI flag, signal, desktop keybinding). Starting this way arms
+    /// silence auto-finish; triggering again stops early.
+    pub fn send_external_toggle(&self, binding_id: &str, source: &str) {
+        if self
+            .tx
+            .send(Command::ExternalToggle {
+                binding_id: binding_id.to_string(),
+                source: source.to_string(),
             })
             .is_err()
         {

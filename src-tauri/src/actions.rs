@@ -680,6 +680,39 @@ impl ShortcutAction for TranscribeAction {
                                 let ah_clone = ah.clone();
                                 let paste_time = Instant::now();
                                 let final_text = processed.final_text;
+
+                                // On Wayland the overlay is a plain xdg toplevel
+                                // and holds keyboard focus the whole time it is
+                                // mapped, so the paste keystroke would go to the
+                                // overlay instead of the user's text field. Unmap
+                                // it first and give the compositor a moment to
+                                // hand focus back before pasting.
+                                #[cfg(target_os = "linux")]
+                                {
+                                    // Fade the pill out first and return to the
+                                    // main loop so the webview can paint it —
+                                    // the compositor animates the surface as it
+                                    // unmaps, so unmapping an opaque overlay
+                                    // makes it visibly fly off the screen.
+                                    let ah_fade = ah.clone();
+                                    let _ = ah.run_on_main_thread(move || {
+                                        utils::begin_overlay_fade_out(&ah_fade);
+                                    });
+                                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                                        std::thread::sleep(std::time::Duration::from_millis(140))
+                                    })
+                                    .await;
+
+                                    let ah_hide = ah.clone();
+                                    let _ = ah.run_on_main_thread(move || {
+                                        utils::hide_overlay_before_paste(&ah_hide);
+                                    });
+                                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                                        std::thread::sleep(std::time::Duration::from_millis(120))
+                                    })
+                                    .await;
+                                }
+
                                 ah.run_on_main_thread(move || {
                                     match utils::paste(final_text, ah_clone.clone()) {
                                         Ok(()) => debug!(

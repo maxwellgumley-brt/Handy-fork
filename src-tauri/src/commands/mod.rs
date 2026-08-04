@@ -14,6 +14,48 @@ pub fn cancel_operation(app: AppHandle) {
     cancel_current_operation(&app);
 }
 
+/// A key was pressed while the recording overlay was on screen.
+///
+/// Under Wayland the compositor gives the overlay keyboard focus for as long as
+/// it is mapped, and there is no protocol that lets an app grab a key globally
+/// (the XDG GlobalShortcuts portal is unimplemented before GNOME 48). Both of
+/// Handy's shortcut backends grab keys through X11, so neither sees anything in
+/// a Wayland session. The overlay window, however, *is* where those keystrokes
+/// are delivered — so it forwards them here, which makes Finish and Cancel work
+/// for exactly as long as they are meaningful, with no global grab at all.
+///
+/// `code` is the browser `KeyboardEvent.code` (e.g. "Escape", "NumpadEnter").
+#[tauri::command]
+#[specta::specta]
+pub fn overlay_key_pressed(app: AppHandle, code: String) {
+    log::debug!("[overlay-keys] keydown code='{code}'");
+    let pressed = code.to_lowercase();
+    let configured = |id: &str| -> String {
+        get_settings(&app)
+            .bindings
+            .get(id)
+            .map(|b| b.current_binding.replace(' ', "").to_lowercase())
+            .unwrap_or_default()
+    };
+    // Match the key the user configured for the action, and always accept the
+    // conventional default too — the configured binding is unreachable on
+    // Wayland, so it is easy for it to be set to something unusable.
+    let is = |id: &str, defaults: &[&str]| -> bool {
+        let c = configured(id);
+        (!c.is_empty() && c == pressed) || defaults.contains(&pressed.as_str())
+    };
+
+    if is("cancel", &["escape"]) {
+        log::debug!("[overlay-keys] '{code}' → cancel");
+        cancel_current_operation(&app);
+    } else if is("finish", &["enter", "numpadenter"]) {
+        log::debug!("[overlay-keys] '{code}' → finish");
+        if let Some(c) = app.try_state::<crate::TranscriptionCoordinator>() {
+            c.notify_finish();
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn is_portable() -> bool {

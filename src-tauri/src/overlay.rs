@@ -1,7 +1,50 @@
 use crate::input;
 use crate::settings;
 use crate::settings::OverlayPosition;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+
+/// Bumped on every show/hide of the recording overlay so a delayed hide
+/// scheduled by an older call can detect it's been superseded (e.g. a new
+/// recording started before the previous session's fade-out finished) and
+/// skip hiding the window out from under the new, currently-active session.
+static OVERLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Set when the overlay is rendered as a monitor-sized transparent canvas.
+///
+/// Wayland has no client-side window positioning — `xdg_toplevel` has no
+/// equivalent of `set_position`, so those calls are silently ignored and the
+/// compositor parks the overlay wherever it likes (top-left on Mutter).
+/// Layer-shell solves this with anchors, but GNOME doesn't implement it. The
+/// remaining option is to make the surface cover the whole monitor and place
+/// the pill within it using CSS: the surface is transparent and its input
+/// region is empty, so it stays invisible and clicks pass through.
+#[cfg(target_os = "linux")]
+static OVERLAY_CANVAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+fn overlay_canvas() -> bool {
+    OVERLAY_CANVAS.load(Ordering::SeqCst)
+}
+
+/// Whether gtk-layer-shell can actually be used for the overlay. Checked before
+/// the window exists (unlike `init_gtk_layer_shell`) so the initial window size
+/// can be chosen correctly.
+#[cfg(target_os = "linux")]
+fn layer_shell_available() -> bool {
+    !env_flag_enabled("HANDY_NO_GTK_LAYER_SHELL") && gtk_layer_shell::is_supported()
+}
+
+/// Logical size of the monitor the overlay should cover in canvas mode.
+#[cfg(target_os = "linux")]
+fn canvas_size(app_handle: &AppHandle) -> Option<(f64, f64)> {
+    let monitor = get_target_monitor(app_handle)?;
+    let scale = monitor.scale_factor();
+    Some((
+        monitor.size().width as f64 / scale,
+        monitor.size().height as f64 / scale,
+    ))
+}
 
 #[cfg(not(target_os = "macos"))]
 use log::debug;
@@ -16,7 +59,7 @@ use tauri::WebviewUrl;
 use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelBuilder, PanelLevel};
 
 #[cfg(target_os = "linux")]
-use gtk::prelude::GtkWindowExt;
+use gtk::prelude::{GtkWindowExt, WidgetExt};
 #[cfg(target_os = "linux")]
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
@@ -349,6 +392,41 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     let use_transparency = true;
     debug!("Creating overlay window with transparent={use_transparency}");
 
+    // Decide canvas mode before building: on Wayland without layer-shell the
+    // window cannot be positioned, so it has to be created at monitor size and
+    // rely on CSS for placement. HANDY_NO_OVERLAY_CANVAS is an escape hatch in
+    // case a compositor mishandles a monitor-sized click-through surface.
+    #[cfg(target_os = "linux")]
+    let canvas = crate::utils::is_wayland()
+        && !layer_shell_available()
+        && !env_flag_enabled("HANDY_NO_OVERLAY_CANVAS");
+    #[cfg(target_os = "linux")]
+    let canvas_dims = if canvas {
+        canvas_size(app_handle)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let (init_width, init_height) = match canvas_dims {
+        Some((w, h)) => {
+            debug!("Overlay canvas mode: sizing surface to monitor ({w}x{h} logical)");
+            (w, h)
+        }
+        None => {
+            if canvas {
+                // Monitor enumeration is unreliable on Wayland this early in
+                // startup; show_overlay_state() retries before each show.
+                debug!(
+                    "Overlay canvas mode: monitor size unavailable at startup, \
+                     deferring sizing to first show"
+                );
+            }
+            (STREAM_OVERLAY_WIDTH, STREAM_OVERLAY_HEIGHT)
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (init_width, init_height) = (OVERLAY_WIDTH, OVERLAY_HEIGHT);
+
     // Position starts unset — update_overlay_position() sets the correct
     // LogicalPosition before the overlay is shown.
     let mut builder = WebviewWindowBuilder::new(
@@ -358,10 +436,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording")
     .resizable(false)
-    .inner_size(
-        if cfg!(target_os = "linux") { STREAM_OVERLAY_WIDTH } else { OVERLAY_WIDTH },
-        if cfg!(target_os = "linux") { STREAM_OVERLAY_HEIGHT } else { OVERLAY_HEIGHT },
-    )
+    .inner_size(init_width, init_height)
     .shadow(false)
     .maximizable(false)
     .minimizable(false)
@@ -384,10 +459,34 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             #[cfg(target_os = "linux")]
             {
                 // Try to initialize GTK layer shell, ignore errors if compositor doesn't support it
-                if init_gtk_layer_shell(&window) {
+                let layer_shell = init_gtk_layer_shell(&window);
+                if layer_shell {
                     debug!("GTK layer shell initialized for overlay window");
                 } else {
                     debug!("GTK layer shell not available, falling back to regular window");
+                }
+
+                // Without layer shell a Wayland overlay is an ordinary xdg
+                // toplevel, which cannot be positioned — so it is sized to the
+                // whole monitor and the pill is placed with CSS instead.
+                if !layer_shell && crate::utils::is_wayland() {
+                    OVERLAY_CANVAS.store(canvas, Ordering::SeqCst);
+                    // Empty input region: the surface covers a large transparent
+                    // area (the entire monitor in canvas mode), so without this
+                    // it would swallow every click inside it.
+                    //
+                    // set_ignore_cursor_events() reaches into the GdkWindow, which
+                    // only exists once the widget is realized, and tao unwraps it
+                    // unconditionally. show() does not guarantee synchronous
+                    // realization on every Wayland compositor (observed panic on
+                    // GNOME/Mutter without layer-shell), so defer the call to the
+                    // "realize" signal, which only fires once the GdkWindow exists.
+                    if let Ok(gtk_window) = window.gtk_window() {
+                        let window_clone = window.clone();
+                        gtk_window.connect_realize(move |_| {
+                            let _ = window_clone.set_ignore_cursor_events(true);
+                        });
+                    }
                 }
 
                 // On X11 (no layer shell), the window has no protocol-level
@@ -398,6 +497,12 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
                 // keyboard focus. Without this, the overlay could intermittently
                 // grab focus and swallow the paste keystroke meant for the
                 // previously focused application.
+                //
+                // NOTE: gdk_window_set_override_redirect(true) was also tried
+                // here as a more protocol-level fix (WM can't ignore it like a
+                // hint), but it broke overlay visibility entirely — the window's
+                // ARGB transparency/compositing apparently isn't handled the same
+                // way for override-redirect windows on this compositor. Reverted.
                 if let Ok(gtk_window) = window.gtk_window() {
                     gtk_window.set_accept_focus(false);
                 }
@@ -455,14 +560,18 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
         return;
     }
 
+    // Cancel any pending delayed hide from a previous session — otherwise it
+    // can fire after this show and hide the new, currently-active overlay.
+    OVERLAY_GENERATION.fetch_add(1, Ordering::SeqCst);
+
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
         let cur_size = overlay_window.outer_size().ok();
         let was_visible = overlay_window.is_visible().unwrap_or(false);
         log::debug!(
             "[overlay] show_overlay_state('{state}') cur_size={cur_size:?}, was_visible={was_visible}"
         );
-        // On non-Linux platforms, reset to pill size before showing so the
-        // previous streaming session's enlarged window doesn't flash.
+        // Reset to pill size before showing so the previous streaming
+        // session's enlarged window doesn't flash.
         #[cfg(not(target_os = "linux"))]
         {
             if was_visible {
@@ -473,20 +582,63 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
                 height: OVERLAY_HEIGHT,
             }));
         }
+        // On Linux the window stays at stream size (CSS handles pill/stream),
+        // but if it's still mapped from a rapid previous session, re-showing
+        // it is a no-op at the X11 level and WebKit never gets the unmap/remap
+        // signal that forces a full repaint — leaving stale content from the
+        // last session visible until something else forces a redraw. Force a
+        // real hide/show cycle when a *new* recording starts (but not for the
+        // transcribing/processing sub-transitions within the same session,
+        // which should stay seamless) so every fresh session starts from a
+        // clean paint.
+        //
+        // Not in canvas mode: there the window is only mapped while the overlay
+        // is actually on screen, so a new session already starts from a fresh
+        // map, and an extra unmap/map round trip just makes the compositor play
+        // its window open/close animation twice.
+        #[cfg(target_os = "linux")]
+        {
+            if was_visible && state == "recording" && !overlay_canvas() {
+                let _ = overlay_window.hide();
+            }
+        }
     }
 
     // On Linux the window stays at stream size (CSS handles pill/stream); position
     // for the larger size so the centered pill sits in the right spot.
     #[cfg(target_os = "linux")]
+    let mut canvas_active = false;
+    #[cfg(target_os = "linux")]
     {
-        if let Some((x, y)) = calculate_overlay_position_sized(
-            app_handle,
-            STREAM_OVERLAY_WIDTH,
-            STREAM_OVERLAY_HEIGHT,
-        ) {
-            if let Some(w) = app_handle.get_webview_window("recording_overlay") {
-                let _ =
-                    w.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
+        if let Some(w) = app_handle.get_webview_window("recording_overlay") {
+            if overlay_canvas() {
+                // The surface spans the monitor and CSS places the pill, so
+                // there is nothing to position. The monitor (or its scale) can
+                // change between sessions though, so keep the surface matched
+                // to whichever monitor the overlay should appear on.
+                match canvas_size(app_handle) {
+                    Some((width, height)) => {
+                        log::debug!("[overlay] canvas mode: sizing to {width}x{height} logical");
+                        let _ =
+                            w.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
+                        canvas_active = true;
+                    }
+                    None => {
+                        // Without a monitor size the surface can't cover the
+                        // screen, and the window can't be positioned either, so
+                        // the compositor's placement is all we get.
+                        log::warn!(
+                            "[overlay] canvas mode: no monitor size available, \
+                             overlay will appear wherever the compositor puts it"
+                        );
+                    }
+                }
+            } else if let Some((x, y)) = calculate_overlay_position_sized(
+                app_handle,
+                STREAM_OVERLAY_WIDTH,
+                STREAM_OVERLAY_HEIGHT,
+            ) {
+                let _ = w.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
             }
         }
     }
@@ -500,6 +652,23 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
         // On Windows, aggressively re-assert "topmost" in the native Z-order after showing
         #[cfg(target_os = "windows")]
         force_overlay_topmost(&overlay_window);
+
+        // Tell the page how to place itself. In canvas mode the surface covers
+        // the whole monitor, so anchoring the pill is CSS's job — the window
+        // cannot be positioned on Wayland.
+        #[cfg(target_os = "linux")]
+        {
+            let _ = overlay_window.emit(
+                "overlay-layout",
+                serde_json::json!({
+                    "canvas": canvas_active,
+                    "anchor": match settings.overlay_position {
+                        OverlayPosition::Top => "top",
+                        _ => "bottom",
+                    },
+                }),
+            );
+        }
 
         let _ = overlay_window.emit("show-overlay", state);
         // Tell the overlay which accelerator the streaming model is on, so it can
@@ -564,6 +733,58 @@ pub fn update_overlay_position(app_handle: &AppHandle) {
     }
 }
 
+/// Starts the overlay's fade-out without unmapping it.
+///
+/// The compositor plays a close animation when a window unmaps, and it animates
+/// whatever the surface last painted. Unmapping while the pill is still opaque
+/// therefore makes it visibly fly off the screen. Fading the content out first
+/// means that animation runs on an already-transparent surface, so nothing is
+/// seen. The caller must return to the main loop afterwards, or the webview
+/// never gets to paint the fade.
+///
+/// Must be called on the main thread (it touches GTK).
+#[cfg(target_os = "linux")]
+pub fn begin_overlay_fade_out(app_handle: &AppHandle) {
+    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let _ = overlay_window.emit("hide-overlay", ());
+    }
+}
+
+/// Unmaps the overlay immediately, skipping the fade-out.
+///
+/// Required before pasting on Wayland. Without layer-shell the overlay is an
+/// ordinary xdg toplevel, and the compositor hands a toplevel keyboard focus
+/// when it maps — there is no protocol way to refuse it (`accept_focus` and
+/// `focus_on_map` are X11-only hints). So while the overlay is on screen it
+/// holds focus, and the paste keystroke would be delivered to the overlay
+/// instead of the text field the user was typing in. Unmapping it returns
+/// focus to the previously focused window.
+///
+/// Must be called on the main thread (it touches GTK).
+#[cfg(target_os = "linux")]
+pub fn hide_overlay_before_paste(app_handle: &AppHandle) {
+    let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") else {
+        return;
+    };
+    if !overlay_window.is_visible().unwrap_or(false) {
+        return;
+    }
+
+    log::debug!("[overlay] unmapping before paste so focus returns to the target window");
+    // Supersede any in-flight delayed hide so it can't unmap a later session.
+    OVERLAY_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let _ = overlay_window.emit("hide-overlay", ());
+    let _ = overlay_window.hide();
+
+    // hide() only queues the unmap; the caller then waits for the compositor to
+    // move focus, which it can't do until the request is actually on the wire.
+    // The GTK main loop would normally flush it, but the caller is blocking that
+    // loop, so flush explicitly here.
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.flush();
+    }
+}
+
 /// Hides the recording overlay window with fade-out animation
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
     // Always hide the overlay regardless of settings - if setting was changed while recording,
@@ -573,10 +794,19 @@ pub fn hide_recording_overlay(app_handle: &AppHandle) {
         log::debug!("[overlay] hide_recording_overlay, cur_size={cur_size:?}");
         // Emit event to trigger fade-out animation
         let _ = overlay_window.emit("hide-overlay", ());
+
         // Hide the window after a short delay to allow animation to complete.
+        // Capture the generation so this delayed hide can detect if a newer
+        // show/hide call has superseded it (e.g. a new recording started
+        // before this fade-out finished) and skip hiding the now-active window.
+        let my_generation = OVERLAY_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let window_clone = overlay_window.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
+            if OVERLAY_GENERATION.load(Ordering::SeqCst) != my_generation {
+                log::debug!("[overlay] delayed hide skipped (superseded by newer show/hide)");
+                return;
+            }
             log::debug!("[overlay] delayed hide");
             let _ = window_clone.hide();
             // On non-Linux, reset to pill size so the next show starts clean.

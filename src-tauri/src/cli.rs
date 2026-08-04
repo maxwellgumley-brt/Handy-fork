@@ -23,6 +23,13 @@ pub struct CliArgs {
     #[arg(long)]
     pub cancel: bool,
 
+    /// End the current recording now and transcribe, instead of waiting for
+    /// silence; if a transcription is already being processed, also submit it
+    /// (sent to running instance). Equivalent to the Finish/send key, which
+    /// cannot be registered globally under Wayland.
+    #[arg(long)]
+    pub finish: bool,
+
     /// Enable debug mode with verbose logging
     #[arg(long)]
     pub debug: bool,

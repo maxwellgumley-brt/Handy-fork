@@ -134,7 +134,7 @@ fn exec_config() -> Option<ExecutionConfig> {
     }
     #[cfg(target_os = "linux")]
     {
-        use ort::ep::{CUDA, CPU};
+        use ort::ep::{CPU, CUDA};
         use parakeet_rs::ExecutionProvider;
 
         Some(

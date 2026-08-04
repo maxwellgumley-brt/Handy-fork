@@ -453,6 +453,7 @@ pub fn run(cli_args: CliArgs) {
             trigger_update_check,
             show_main_window_command,
             commands::cancel_operation,
+            commands::overlay_key_pressed,
             commands::is_portable,
             commands::get_app_dir_path,
             commands::get_app_settings,
@@ -563,6 +564,10 @@ pub fn run(cli_args: CliArgs) {
                 signal_handle::send_transcription_input(app, "transcribe_with_post_process", "CLI");
             } else if args.iter().any(|a| a == "--cancel") {
                 crate::utils::cancel_current_operation(app);
+            } else if args.iter().any(|a| a == "--finish") {
+                if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
+                    c.notify_finish();
+                }
             } else {
                 show_main_window(app);
             }

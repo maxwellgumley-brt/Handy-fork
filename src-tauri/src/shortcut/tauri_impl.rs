@@ -109,7 +109,10 @@ fn normalize_key_for_tauri(raw: &str) -> String {
 pub fn register_shortcut(app: &AppHandle, mut binding: ShortcutBinding) -> Result<(), String> {
     // Normalize key names from handy-keys format to global-hotkey format
     binding.current_binding = normalize_key_for_tauri(&binding.current_binding);
-    debug!("register_shortcut: id='{}', key='{}'", binding.id, binding.current_binding);
+    debug!(
+        "register_shortcut: id='{}', key='{}'",
+        binding.id, binding.current_binding
+    );
 
     // Validate for Tauri requirements
     if let Err(e) = validate_shortcut(&binding.current_binding) {
@@ -183,7 +186,10 @@ pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<
         }
     };
 
-    debug!("unregister_shortcut: id='{}', key='{}'", binding.id, normalized);
+    debug!(
+        "unregister_shortcut: id='{}', key='{}'",
+        binding.id, normalized
+    );
     app.global_shortcut().unregister(shortcut).map_err(|e| {
         let error_msg = format!(
             "Failed to unregister shortcut '{}': {}",

@@ -45,8 +45,12 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libgtk-layer-shell0"],
+        "depends": ["libgtk-layer-shell0", "ydotool"],
+        "recommends": ["wl-clipboard"],
+        "postInstallScript": "linux/postinst.sh",
         "files": {
+          "usr/lib/udev/rules.d/60-handy-uinput.rules": "linux/60-handy-uinput.rules",
+          "usr/lib/modules-load.d/handy-uinput.conf": "linux/handy-uinput.conf",
           "usr/lib/libonnxruntime.so": "/tmp/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime.so",
           "usr/lib/libonnxruntime.so.1": "/tmp/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime.so.1",
           "usr/lib/libonnxruntime.so.1.24.2": "/tmp/onnxruntime-linux-x64-gpu-1.24.2/lib/libonnxruntime.so.1.24.2",

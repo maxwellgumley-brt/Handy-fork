@@ -1,4 +1,3 @@
-use crate::settings::RecordingMode;
 use crate::TranscriptionCoordinator;
 #[cfg(unix)]
 use log::debug;
@@ -16,9 +15,12 @@ use std::thread;
 /// Used by signal handlers, CLI flags, and any other external trigger.
 pub fn send_transcription_input(app: &AppHandle, binding_id: &str, source: &str) {
     if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
-        // External triggers (CLI flags, signals) can't hold a key, so they always
-        // use toggle semantics regardless of the binding's configured mode.
-        c.send_input(binding_id, source, true, RecordingMode::Toggle);
+        // External triggers (CLI flags, signals) can't hold a key, so they use
+        // toggle semantics regardless of the binding's configured mode. Starting
+        // this way arms silence auto-finish so the recording still ends on its
+        // own — on Wayland the desktop keybinding that shells out to
+        // `--toggle-transcription` is often the only way to reach Handy at all.
+        c.send_external_toggle(binding_id, source);
     } else {
         warn!("TranscriptionCoordinator not initialized");
     }

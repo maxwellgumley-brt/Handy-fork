@@ -54,7 +54,10 @@ fn paste_via_clipboard(
     // Diagnostic: verify the write actually stuck by reading it back.
     match clipboard.read_text() {
         Ok(readback) if readback == text => {
-            log::debug!("[paste] clipboard read-back matches written text ({} chars)", text.len());
+            log::debug!(
+                "[paste] clipboard read-back matches written text ({} chars)",
+                text.len()
+            );
         }
         Ok(readback) => {
             log::warn!(
@@ -91,6 +94,18 @@ fn paste_via_clipboard(
 
     // Fall back to enigo if no native tool handled it
     if !key_combo_sent {
+        // enigo injects via X11 XTEST. Under a Wayland compositor that never
+        // forwards XTEST out of XWayland (Mutter), that keystroke reaches
+        // nothing at all and the paste silently no-ops — so say so loudly
+        // rather than reporting success.
+        #[cfg(target_os = "linux")]
+        if is_wayland() {
+            log::warn!(
+                "No uinput-based input tool found (ydotool/dotool); falling back to \
+                 enigo/XTEST, which cannot reach Wayland-native windows. Install \
+                 ydotool and make sure /dev/uinput is accessible."
+            );
+        }
         match paste_method {
             PasteMethod::CtrlV => input::send_paste_ctrl_v(enigo)?,
             PasteMethod::CtrlShiftV => input::send_paste_ctrl_shift_v(enigo)?,
@@ -130,9 +145,10 @@ fn paste_via_clipboard(
 #[cfg(target_os = "linux")]
 fn try_send_key_combo_linux(paste_method: &PasteMethod) -> Result<bool, String> {
     if is_wayland() {
-        // Wayland: prefer wtype (but not on KDE), then dotool, then ydotool
-        // Note: wtype doesn't work on KDE (no zwp_virtual_keyboard_manager_v1 support)
-        if !is_kde_wayland() && is_wtype_available() {
+        // Wayland: prefer wtype (but not on KDE/GNOME), then dotool, then ydotool.
+        // Note: wtype needs zwp_virtual_keyboard_manager_v1, which neither KWin
+        // nor Mutter implements.
+        if wtype_is_usable_here() && is_wtype_available() {
             info!("Using wtype for key combo");
             send_key_combo_via_wtype(paste_method)?;
             return Ok(true);
@@ -211,9 +227,10 @@ fn try_direct_typing_linux(text: &str, preferred_tool: TypingTool) -> Result<boo
             type_text_via_kwtype(text)?;
             return Ok(true);
         }
-        // Wayland: prefer wtype, then dotool, then ydotool
-        // Note: wtype doesn't work on KDE (no zwp_virtual_keyboard_manager_v1 support)
-        if !is_kde_wayland() && is_wtype_available() {
+        // Wayland: prefer wtype, then dotool, then ydotool.
+        // Note: wtype needs zwp_virtual_keyboard_manager_v1, which neither KWin
+        // nor Mutter implements.
+        if wtype_is_usable_here() && is_wtype_available() {
             info!("Using wtype for direct text input");
             type_text_via_wtype(text)?;
             return Ok(true);
@@ -266,6 +283,44 @@ pub fn get_available_typing_tools() -> Vec<String> {
         tools.push("xdotool".to_string());
     }
     tools
+}
+
+/// Whether `wtype` can possibly work on this compositor.
+///
+/// `wtype` drives `zwp_virtual_keyboard_manager_v1`. wlroots compositors
+/// implement it; KWin and Mutter do not, so on KDE/GNOME `wtype` is installed-
+/// but-useless and picking it would silently swallow the paste.
+#[cfg(target_os = "linux")]
+fn wtype_is_usable_here() -> bool {
+    !is_kde_wayland() && !crate::utils::is_gnome_wayland()
+}
+
+/// Whether the installed `ydotool` is 1.0 or newer.
+///
+/// The CLI changed incompatibly: 0.1.x takes named keystrokes (`ctrl+v`) while
+/// 1.x takes raw evdev `<keycode>:<state>` pairs (`29:1 47:1 47:0 29:0`).
+/// Ubuntu still ships 0.1.8, so we have to speak both. 0.1.x has no
+/// `--version` subcommand at all, which is what makes this detectable.
+#[cfg(target_os = "linux")]
+fn ydotool_is_v1() -> bool {
+    use std::sync::OnceLock;
+    static V1: OnceLock<bool> = OnceLock::new();
+    *V1.get_or_init(|| {
+        let v1 = Command::new("ydotool")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        info!(
+            "Detected ydotool {} CLI syntax",
+            if v1 {
+                "1.x (keycode:state)"
+            } else {
+                "0.1.x (named keys)"
+            }
+        );
+        v1
+    })
 }
 
 /// Check if wtype is available (Wayland text input tool)
@@ -499,13 +554,23 @@ fn send_key_combo_via_dotool(paste_method: &PasteMethod) -> Result<(), String> {
 /// Send a key combination (e.g., Ctrl+V) via ydotool (requires ydotoold daemon).
 #[cfg(target_os = "linux")]
 fn send_key_combo_via_ydotool(paste_method: &PasteMethod) -> Result<(), String> {
-    // ydotool uses Linux input event keycodes with format <keycode>:<pressed>
+    // ydotool 1.x uses Linux input event keycodes with format <keycode>:<pressed>
     // where pressed is 1 for down, 0 for up. Keycodes: ctrl=29, shift=42, v=47, insert=110
-    let args: Vec<&str> = match paste_method {
-        PasteMethod::CtrlV => vec!["key", "29:1", "47:1", "47:0", "29:0"],
-        PasteMethod::ShiftInsert => vec!["key", "42:1", "110:1", "110:0", "42:0"],
-        PasteMethod::CtrlShiftV => vec!["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
-        _ => return Err("Unsupported paste method".into()),
+    // ydotool 0.1.x (still current in Ubuntu) instead takes a named keystroke.
+    let args: Vec<&str> = if ydotool_is_v1() {
+        match paste_method {
+            PasteMethod::CtrlV => vec!["key", "29:1", "47:1", "47:0", "29:0"],
+            PasteMethod::ShiftInsert => vec!["key", "42:1", "110:1", "110:0", "42:0"],
+            PasteMethod::CtrlShiftV => vec!["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
+            _ => return Err("Unsupported paste method".into()),
+        }
+    } else {
+        match paste_method {
+            PasteMethod::CtrlV => vec!["key", "ctrl+v"],
+            PasteMethod::ShiftInsert => vec!["key", "shift+insert"],
+            PasteMethod::CtrlShiftV => vec!["key", "ctrl+shift+v"],
+            _ => return Err("Unsupported paste method".into()),
+        }
     };
 
     let output = Command::new("ydotool")

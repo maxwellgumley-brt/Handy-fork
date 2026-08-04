@@ -70,6 +70,20 @@ pub fn is_kde_wayland() -> bool {
     is_wayland() && is_kde_plasma()
 }
 
+/// Check if running on GNOME (Mutter) under Wayland.
+///
+/// Mutter implements neither `zwp_virtual_keyboard_manager_v1` (so `wtype`
+/// fails) nor XTEST forwarding from XWayland into the compositor (so enigo's
+/// X11 fake input is silently swallowed and never reaches a Wayland-native
+/// client). Synthetic input therefore has to go through uinput.
+#[cfg(target_os = "linux")]
+pub fn is_gnome_wayland() -> bool {
+    is_wayland()
+        && std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|v| v.to_uppercase().contains("GNOME"))
+            .unwrap_or(false)
+}
+
 /// Best-effort: name of the currently focused window (X11 only, via `xdotool`).
 /// Returns `None` on Wayland or if `xdotool` is unavailable/fails. Used purely
 /// for diagnostic logging around intermittent paste failures — if the focused

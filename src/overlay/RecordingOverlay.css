@@ -8,6 +8,30 @@
   overflow: hidden;
 }
 
+.overlay-wrapper.anchor-top {
+  align-items: flex-start;
+}
+
+.overlay-wrapper.anchor-bottom {
+  align-items: flex-end;
+}
+
+/* Canvas mode: the window spans the whole monitor because Wayland gives a
+   client no way to position it, so the offsets that would normally be applied
+   to the window position are applied here instead. Values match
+   OVERLAY_TOP_OFFSET / OVERLAY_BOTTOM_OFFSET in overlay.rs. */
+.overlay-wrapper.canvas {
+  box-sizing: border-box;
+}
+
+.overlay-wrapper.canvas.anchor-top {
+  padding-top: 4px;
+}
+
+.overlay-wrapper.canvas.anchor-bottom {
+  padding-bottom: 40px;
+}
+
 .recording-overlay {
   height: 36px;
   width: 172px;
@@ -18,7 +42,10 @@
   background: #000000cc;
   border-radius: 18px;
   opacity: 0;
-  transition: opacity 300ms ease-out;
+  /* Fade-out is deliberately quicker than fade-in: on Wayland the window is
+     unmapped right after this transition so the paste keystroke can reach the
+     user's window, and every millisecond here delays the paste. */
+  transition: opacity 120ms ease-out;
   box-sizing: border-box;
 }
 
@@ -82,6 +109,7 @@
 
 .recording-overlay.fade-in {
   opacity: 1;
+  transition: opacity 300ms ease-out;
 }
 
 .transcribing-text {
