@@ -14,6 +14,17 @@ pub fn cancel_operation(app: AppHandle) {
     cancel_current_operation(&app);
 }
 
+/// Forwards a debug message from the overlay's webview into the main log
+/// file, so overlay-side timing (state resets, partial-transcript renders,
+/// visibility changes) can be correlated with backend events without needing
+/// to reach the webview inspector for a window that's click-through and
+/// always-on-top.
+#[tauri::command]
+#[specta::specta]
+pub fn overlay_log(message: String) {
+    log::debug!("[overlay-frontend] {message}");
+}
+
 /// A key was pressed while the recording overlay was on screen.
 ///
 /// Under Wayland the compositor gives the overlay keyboard focus for as long as

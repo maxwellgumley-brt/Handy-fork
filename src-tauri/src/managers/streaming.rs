@@ -8,7 +8,7 @@
 //! recording reuses it and just calls `reset()` to clear per-utterance state.
 
 use anyhow::{anyhow, Result};
-use log::{info, warn};
+use log::{debug, info, warn};
 use parakeet_rs::{ExecutionConfig, Nemotron, NemotronHandle};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,6 +210,10 @@ impl StreamingSession {
                                     info!("[streaming] first words decoded after {chunks} chunks: '{full}'");
                                     logged_first = true;
                                 }
+                                debug!(
+                                    "[overlay] emitting {PARTIAL_EVENT} ({} chars): '{full}'",
+                                    full.len()
+                                );
                                 // The overlay only receives events emitted to its window
                                 // (an app-wide emit doesn't reach it), so target it directly.
                                 if let Some(w) = app.get_webview_window("recording_overlay") {

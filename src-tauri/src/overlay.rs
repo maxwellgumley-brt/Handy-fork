@@ -584,22 +584,42 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
         }
         // On Linux the window stays at stream size (CSS handles pill/stream),
         // but if it's still mapped from a rapid previous session, re-showing
-        // it is a no-op at the X11 level and WebKit never gets the unmap/remap
-        // signal that forces a full repaint — leaving stale content from the
-        // last session visible until something else forces a redraw. Force a
-        // real hide/show cycle when a *new* recording starts (but not for the
+        // it is a no-op at the X11/Wayland level and WebKit never gets the
+        // unmap/remap signal that forces a full repaint — leaving stale content
+        // from the last session visible until something else forces a redraw
+        // (e.g. the first partial transcript arriving). Force a real hide/show
+        // cycle when a *new* recording starts (but not for the
         // transcribing/processing sub-transitions within the same session,
         // which should stay seamless) so every fresh session starts from a
         // clean paint.
         //
-        // Not in canvas mode: there the window is only mapped while the overlay
-        // is actually on screen, so a new session already starts from a fresh
-        // map, and an extra unmap/map round trip just makes the compositor play
-        // its window open/close animation twice.
+        // This also applies in canvas mode: the window is normally only mapped
+        // while the overlay is on screen, but the previous session's delayed
+        // hide (see `hide_recording_overlay`) runs 300ms after the fade-out is
+        // triggered, so a new recording started quickly after the last one
+        // finishes can still find the window mapped with the old session's
+        // content painted.
+        //
+        // hide() only *queues* the unmap on the GTK main loop; it doesn't put
+        // it on the wire. Without an explicit flush, the queued unmap and the
+        // re-show a few lines below can be coalesced by the compositor into a
+        // no-op, so the window never actually disappears — defeating the
+        // whole point of this hide/show cycle and leaving the previous
+        // session's frame visible (cross-faded with the new one via the CSS
+        // fade-in) instead of a clean repaint. Run the hide + flush on the
+        // main thread (required to touch GDK) and give the compositor a brief
+        // moment to actually process it before continuing.
         #[cfg(target_os = "linux")]
         {
-            if was_visible && state == "recording" && !overlay_canvas() {
-                let _ = overlay_window.hide();
+            if was_visible && state == "recording" {
+                let window_clone = overlay_window.clone();
+                let _ = overlay_window.run_on_main_thread(move || {
+                    let _ = window_clone.hide();
+                    if let Some(display) = gtk::gdk::Display::default() {
+                        display.flush();
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
     }
@@ -646,13 +666,15 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
     update_overlay_position(app_handle);
 
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
-        log::debug!("[overlay] showing window, state='{state}'");
-        let _ = overlay_window.show();
-
-        // On Windows, aggressively re-assert "topmost" in the native Z-order after showing
-        #[cfg(target_os = "windows")]
-        force_overlay_topmost(&overlay_window);
-
+        // Emit state-resetting events *before* mapping the window. The webview
+        // keeps running its JS even while the native window is hidden, so
+        // sending "show-overlay" (which clears the frontend's stale `partial`
+        // transcript and switches to the new state) before show() lets React
+        // repaint to the fresh state first — otherwise show() maps the window
+        // with whatever the frontend last rendered (the previous session's
+        // final frame) still on screen, and the reset only becomes visible a
+        // frame or two later once the event round-trips through the webview.
+        //
         // Tell the page how to place itself. In canvas mode the surface covers
         // the whole monitor, so anchoring the pill is CSS's job — the window
         // cannot be positioned on Wayland.
@@ -670,7 +692,16 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
             );
         }
 
+        log::debug!("[overlay] emitting show-overlay before show(), state='{state}'");
         let _ = overlay_window.emit("show-overlay", state);
+
+        log::debug!("[overlay] showing window, state='{state}'");
+        let _ = overlay_window.show();
+
+        // On Windows, aggressively re-assert "topmost" in the native Z-order after showing
+        #[cfg(target_os = "windows")]
+        force_overlay_topmost(&overlay_window);
+
         // Tell the overlay which accelerator the streaming model is on, so it can
         // show a GPU/CPU badge (CPU during the post-resume cooldown).
         let _ = overlay_window.emit("streaming-accel", streaming_accel_label(app_handle));

@@ -454,6 +454,7 @@ pub fn run(cli_args: CliArgs) {
             show_main_window_command,
             commands::cancel_operation,
             commands::overlay_key_pressed,
+            commands::overlay_log,
             commands::is_portable,
             commands::get_app_dir_path,
             commands::get_app_settings,

@@ -30,6 +30,14 @@ const RecordingOverlay: React.FC = () => {
   const wideRef = useRef(false);
   const direction = getLanguageDirection(i18n.language);
 
+  // Forwards timing/content info into the main log file (~/.local/share/
+  // com.pais.handy/logs/handy.log on Linux), so it can be correlated with
+  // backend overlay events without needing the webview inspector for a
+  // window that's click-through and always-on-top.
+  const overlayLog = (message: string) => {
+    invoke("overlay_log", { message }).catch(() => {});
+  };
+
   // Shrink the overlay back to the pill when the live transcript goes away.
   const shrinkOverlay = () => {
     if (wideRef.current) {
@@ -37,6 +45,18 @@ const RecordingOverlay: React.FC = () => {
       commands.setOverlayStreaming(false).catch(() => {});
     }
   };
+
+  // Logs when the browser has actually painted the current render (as
+  // opposed to just having committed it to the DOM), to tell apart a React
+  // scheduling delay from a native/compositor-side stale-frame issue.
+  useEffect(() => {
+    const hasText = partial.trim().length > 0;
+    requestAnimationFrame(() => {
+      overlayLog(
+        `paint: state='${state}' isVisible=${isVisible} partialLen=${partial.length} showingText=${hasText}`,
+      );
+    });
+  }, [state, partial, isVisible]);
 
   // Enlarge for streaming + keep the newest words in view as text grows.
   useEffect(() => {
@@ -69,10 +89,15 @@ const RecordingOverlay: React.FC = () => {
   useEffect(() => {
     const setupEventListeners = async () => {
       // Listen for show-overlay event from Rust
-      const unlistenShow = await listen("show-overlay", async (event) => {
-        // Sync language from settings each time overlay is shown
-        await syncLanguageFromSettings();
+      const unlistenShow = await listen("show-overlay", (event) => {
+        // Reset synchronously, before doing anything async. The Rust side
+        // emits this event just before mapping the native window so the
+        // webview (which keeps running while hidden) has a chance to repaint
+        // to the fresh state first — awaiting an IPC round-trip here (as the
+        // language sync below used to do) reintroduces that race and the
+        // previous session's stale transcript flashes on screen again.
         const overlayState = event.payload as OverlayState;
+        overlayLog(`show-overlay received: state='${overlayState}'`);
         setState(overlayState);
         setPartial(""); // reset live transcript for a new recording
         setIsVisible(true);
@@ -80,10 +105,14 @@ const RecordingOverlay: React.FC = () => {
         if (overlayState !== "recording") {
           shrinkOverlay();
         }
+        // Sync language from settings each time overlay is shown. Fire and
+        // forget — it only affects text direction/translations, not urgent.
+        syncLanguageFromSettings();
       });
 
       // Listen for hide-overlay event from Rust
       const unlistenHide = await listen("hide-overlay", () => {
+        overlayLog("hide-overlay received");
         setIsVisible(false);
         setPartial("");
         shrinkOverlay();
@@ -93,7 +122,11 @@ const RecordingOverlay: React.FC = () => {
       const unlistenPartial = await listen<string>(
         "transcription-partial",
         (event) => {
-          setPartial((event.payload as string) ?? "");
+          const text = (event.payload as string) ?? "";
+          overlayLog(
+            `transcription-partial received (${text.length} chars): '${text}'`,
+          );
+          setPartial(text);
         },
       );
 
