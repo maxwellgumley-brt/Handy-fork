@@ -2,6 +2,8 @@ use crate::managers::audio::AudioRecordingManager;
 use crate::managers::transcription::TranscriptionManager;
 use crate::TranscriptionCoordinator;
 use log::info;
+#[cfg(target_os = "linux")]
+use std::process::Command;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -82,6 +84,66 @@ pub fn is_gnome_wayland() -> bool {
         && std::env::var("XDG_CURRENT_DESKTOP")
             .map(|v| v.to_uppercase().contains("GNOME"))
             .unwrap_or(false)
+}
+
+/// Logs the desktop session and any active GNOME Shell extensions once at
+/// startup, purely as diagnostic context.
+///
+/// Handy's canvas-mode overlay (see overlay.rs) is a transparent, monitor-
+/// sized toplevel window used when the compositor has no layer-shell support
+/// (stock GNOME/Mutter). Tiling extensions (e.g. Ubuntu's Tiling Assistant)
+/// key off window geometry/focus events to auto-arrange *other* windows, and
+/// a full-monitor-sized window appearing/disappearing is exactly the kind of
+/// event that can confuse them into resizing an unrelated window — reported
+/// as an app (e.g. an IDE) unexpectedly shrinking right when Handy's hotkey
+/// is pressed. There's no portal or protocol that lets an unprivileged app
+/// query or log the *target* window's geometry on Wayland (GNOME Shell denies
+/// both `org.gnome.Shell.Eval` and `Introspect.GetWindows` to arbitrary
+/// callers), so this logs the extensions we *can* see instead — if an
+/// incident report lines up with one of these being active, that's the
+/// strongest lead we can get without the user reproducing it with the
+/// extension disabled.
+#[cfg(target_os = "linux")]
+pub fn log_desktop_environment_diagnostics() {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    info!("[diag] Desktop session: XDG_CURRENT_DESKTOP='{desktop}', XDG_SESSION_TYPE='{session_type}'");
+
+    if !desktop.to_uppercase().contains("GNOME") {
+        return;
+    }
+
+    let mut cmd = Command::new("gnome-extensions");
+    cmd.arg("list").arg("--enabled");
+    match crate::clipboard::run_with_timeout(cmd, crate::clipboard::EXTERNAL_TOOL_TIMEOUT) {
+        Ok(output) if output.status.success() => {
+            let enabled = String::from_utf8_lossy(&output.stdout);
+            let enabled: Vec<&str> = enabled.lines().collect();
+            info!("[diag] Enabled GNOME Shell extensions: {enabled:?}");
+            let tiling_related: Vec<&&str> = enabled
+                .iter()
+                .filter(|e| e.to_lowercase().contains("til"))
+                .collect();
+            if !tiling_related.is_empty() {
+                log::warn!(
+                    "[diag] Tiling-related GNOME Shell extension(s) active: {tiling_related:?}. \
+                     These can misinterpret Handy's full-monitor overlay window (used when \
+                     layer-shell isn't available) as a tiling event and resize unrelated \
+                     windows. If you see a window unexpectedly resize right when the Handy \
+                     hotkey is pressed, try disabling this extension to confirm the cause."
+                );
+            }
+        }
+        Ok(output) => {
+            log::debug!(
+                "[diag] `gnome-extensions list --enabled` failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Err(e) => {
+            log::debug!("[diag] `gnome-extensions` not available: {e}");
+        }
+    }
 }
 
 /// Best-effort: name of the currently focused window (X11 only, via `xdotool`).

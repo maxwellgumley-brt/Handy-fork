@@ -22,11 +22,11 @@ use crate::utils::{is_kde_wayland, is_wayland};
 /// no way to recover short of killing the process. This bounds that risk.
 /// Also applied to the user-configured external paste script, which is just
 /// as capable of hanging the main thread.
-const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const EXTERNAL_TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs `cmd` to completion, killing it and returning an error if it doesn't
 /// finish within `timeout`. See `EXTERNAL_TOOL_TIMEOUT` for why this matters.
-fn run_with_timeout(
+pub(crate) fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {

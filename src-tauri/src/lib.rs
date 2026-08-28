@@ -362,6 +362,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         let _ = autostart_manager.disable();
     }
 
+    #[cfg(target_os = "linux")]
+    utils::log_desktop_environment_diagnostics();
+
     // Create the recording overlay window (hidden by default)
     utils::create_recording_overlay(app_handle);
 }
